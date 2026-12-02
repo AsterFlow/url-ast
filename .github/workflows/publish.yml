@@ -6,8 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to publish (e.g. 1.0.0). If empty, uses package.json version.'
+        description: 'Version to publish (e.g. 5.0.0 or 5.0.0-beta.0). If empty, uses package.json version.'
         required: false
+      dry_run:
+        description: 'Run checks, build and npm publish --dry-run without publishing'
+        type: boolean
+        default: false
 
 jobs:
   publish:
@@ -34,8 +38,25 @@ jobs:
         with:
           bun-version: latest
 
+      - name: Set version and dist-tag
+        id: release
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          VERSION="$INPUT_VERSION"
+          if [ -z "$VERSION" ] && [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/}"
+          fi
+          VERSION="${VERSION#v}"
+          VERSION="${VERSION:-$(jq -r .version package.json)}"
+          TAG="$(.github/scripts/dist-tag.sh "$VERSION")"
+
+          jq --arg version "$VERSION" '.version = $version' package.json > package.json.tmp && mv package.json.tmp package.json
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Publishing $VERSION as $TAG"
+
       - name: Install dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
 
       - name: Setup Rust toolchain (WASM)
         uses: dtolnay/rust-toolchain@master
@@ -55,27 +76,24 @@ jobs:
       - name: Build Project
         run: bun run build
 
+      - name: Type Check
+        run: bun run type-check
+
       - name: Run Tests
         run: bun run test
 
-      - name: Set Version from Tag
+      - name: Publish Package (url-ast)
+        env:
+          DIST_TAG: ${{ steps.release.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if [ -n "${{ github.event.inputs.version }}" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG_NAME="${GITHUB_REF#refs/tags/}"
-            VERSION="${TAG_NAME#v}"
+          VERSION="$(jq -r .version package.json)"
+          if [ "$DRY_RUN" = "true" ]; then
+            npm publish --access public --tag "$DIST_TAG" --dry-run
+            exit 0
           fi
-
-          if [ -n "$VERSION" ]; then
-            jq ".version = \"$VERSION\"" package.json > package.json.tmp && mv package.json.tmp package.json
+          if npm view "url-ast@$VERSION" version >/dev/null 2>&1; then
+            echo "url-ast@$VERSION is already published"
+            exit 0
           fi
-
-      - name: Publish Original Package (url-ast)
-        run: npm publish --access public --provenance
-
-      - name: Publish Alias Package (@asterflow/url-parser)
-        run: |
-          # Change name to @asterflow/url-parser
-          jq '.name = "@asterflow/url-parser"' package.json > package.json.tmp && mv package.json.tmp package.json
-          npm publish --access public --provenance
+          npm publish --access public --provenance --tag "$DIST_TAG"

@@ -20,7 +20,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // ─── Test URLs ────────────────────────────────────────────────────────
 
-const FULL_URL = 'http://localhost:3000/users/:id=number?a=array&b#c';
+const FULL_URL = 'http://localhost:3000/users/:id.number?a.array&b#c';
 const QUERY_URL = 'http://localhost:3000/search?q=hello&lang=en&page=2';
 const FRAGMENT_URL = 'http://localhost:3000/docs#section-3';
 const COMPLEX_URL = 'https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top';
@@ -45,7 +45,7 @@ const SUITES: TestSuite[] = [
   { name: 'Parse (Complex)',  description: 'Full URL parsing / constructor cost on a complex URL.',  method: 'parse', input: COMPLEX_URL },
 
   // Params (url-ast exclusive)
-  { name: 'Params (Template)', description: 'Route parameter extraction from a template URL (e.g. /users/:id=number).', method: 'params', input: FULL_URL },
+  { name: 'Params (Template)', description: 'Route parameter extraction from a template URL (e.g. /users/:id.number).', method: 'params', input: FULL_URL },
 
   // Query
   { name: 'Query (Simple)',  description: 'Query-string extraction on a simple URL.',       method: 'query', input: QUERY_URL },

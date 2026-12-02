@@ -1,26 +1,46 @@
-//! Faithful Rust port of the TypeScript scannerless parser in
-//! `src/controllers/AST.ts` (`AST.parser`). Operates on UTF-16 code units so
-//! node `start`/`end` offsets are byte-for-byte identical to the JS engine
-//! (JS string indexing / `slice` are UTF-16). Produces the exact same node tree
-//! and parse-time error list the TS engine produces, so the existing test suite
-//! validates parity.
+//! Template parser: turns a route template (`/users/:id.number?page.number=1`)
+//! into the node tree consumed by [`crate::controllers::analyze`].
+//!
+//! The grammar is flat (a path segment holds at most one declaration, a query
+//! item is one declaration, a fragment is literal text), so the parser is a set of
+//! loops over the input: it never recurses and the tree is at most two levels deep.
+//! Offsets are UTF-16 code units, so they match `String.prototype.slice` in JS.
+//!
+//! Concrete URLs follow other rules and are parsed by [`crate::controllers::url`].
 
-use crate::controllers::error::ErrorLog;
+use crate::controllers::error::{push_error, ErrorLog, MAX_ERRORS};
 use crate::controllers::node::Node;
 use crate::types::node::{
-	content_type_map, ContentTypes, InternalExpression, OriginExpression, ASTERISK, COLON, DOT,
-	EQUALS, HASH, LBRACKET, NONE, QUERY, RBRACKET, SLASH, TILDE,
+	content_type_from_annotation, parse_enum_variants_from_annotation, ContentTypes, InternalExpression,
+	OriginExpression, NONE,
 };
+use crate::utils::decode::decode_uri_component_utf8;
+use crate::utils::grammar::is_grammar_token;
 
-// Char-code constants not already exported as bytes by `types`.
-const COMMA: u16 = 44; // ,
-const TYPE_ANNOTATION: u16 = DOT as u16; // . (Operators.TypeAnnotation)
-const AMPERSAND_CC: u16 = 38;
-const SEMICOLON_CC: u16 = 59;
+const DOT: u16 = b'.' as u16;
+const EQUALS: u16 = b'=' as u16;
+const TILDE: u16 = b'~' as u16;
+const COLON: u16 = b':' as u16;
+const SLASH: u16 = b'/' as u16;
+const QUERY: u16 = b'?' as u16;
+const HASH: u16 = b'#' as u16;
+const AMPERSAND: u16 = b'&' as u16;
+const SEMICOLON: u16 = b';' as u16;
+const ASTERISK: u16 = b'*' as u16;
+const LBRACKET: u16 = b'[' as u16;
+const RBRACKET: u16 = b']' as u16;
+const OPEN_PAREN: u16 = b'(' as u16;
+const CLOSE_PAREN: u16 = b')' as u16;
+const SPACE: u16 = b' ' as u16;
 
-/// Result of a parse: root nodes + parse-time errors + the UTF-16 code units the
-/// parser already materialized (so the `Analyzer` can reuse them instead of
-/// re-encoding the input a second time).
+const VARIABLE: u8 = InternalExpression::Variable as u8;
+const PARAMETER: u8 = InternalExpression::Parameter as u8;
+const PATH: u8 = InternalExpression::Path as u8;
+
+const SYNTAX: &str = "E_INVALID_SYNTAX";
+
+/// Result of a parse: root nodes, parse-time errors and the UTF-16 code units of
+/// the input (reused by the analyzer to slice node contents).
 pub struct ParsedAst {
 	pub nodes: Vec<Node>,
 	pub errors: Vec<ErrorLog>,
@@ -28,613 +48,543 @@ pub struct ParsedAst {
 	pub is_dynamic: bool,
 }
 
-const GRAMMAR_TOKENS: [u16; 13] = [
-	63, 38, 59, // ParameterDelimiters: ? & ;
-	58, 91, 93, // DynamicVariableDelimiters: : [ ]
-	47, 35, 44, // GeneralDelimiters: / # ,
-	42, // CatchAllExpression: *
-	46, 61, 126, // Operators: . = ~
-];
-
-/// `[bool; 128]` lookup over the ASCII grammar tokens — O(1) membership instead of
-/// the per-char linear scan of `GRAMMAR_TOKENS`.
-const fn build_grammar_lut() -> [bool; 128] {
-	let mut lut = [false; 128];
-	let mut i = 0;
-	while i < GRAMMAR_TOKENS.len() {
-		let t = GRAMMAR_TOKENS[i];
-		if t < 128 {
-			lut[t as usize] = true;
+impl ParsedAst {
+	/// Two parameters with one name would give a single value, and a name is decoded like a value.
+	///
+	/// Kept out of the parse because the engine parses the template again for each request.
+	pub fn check_names(&mut self) {
+		let mut names: Vec<String> = Vec::new();
+		let mut errors: Vec<ErrorLog> = Vec::new();
+		for variable in self.nodes.iter().filter_map(variable_of) {
+			let (start, end) = (variable.start, variable.end);
+			let (code, message) = match decode_uri_component_utf8(&declared_name(&self.units, variable)) {
+				None => ("E_DECODE_URI", "Failed to decode URI component for a variable.".into()),
+				Some(name) if names.contains(&name) => {
+					("E_DUPLICATE_PARAM", format!("Duplicate parameter name found: \"{name}\"."))
+				}
+				Some(name) => {
+					names.push(name);
+					continue;
+				}
+			};
+			push_error(&mut errors, ErrorLog { code, message, start, end });
+			if errors.len() == MAX_ERRORS {
+				break;
+			}
 		}
-		i += 1;
+		for error in errors {
+			push_error(&mut self.errors, error);
+		}
 	}
-	lut
-}
-static GRAMMAR_LUT: [bool; 128] = build_grammar_lut();
-
-#[inline]
-fn is_grammar_token(code: u16) -> bool {
-	code < 128 && GRAMMAR_LUT[code as usize]
-}
-
-/// Default `type` applied when a `Node` is created without an explicit type,
-/// matching the `Node` constructor default in `src/controllers/Node.ts`.
-#[inline]
-fn default_type(expression: u8) -> u8 {
-	if expression == InternalExpression::Parameter as u8
-		|| expression == InternalExpression::Variable as u8
-	{
-		ContentTypes::String as u8
-	} else {
-		NONE
-	}
-}
-
-/// `true` quando a expressão indica rota dinâmica (`:var`, `[id]`,
-/// `[...slug]`, `[[...slug]]`, `*`). Usado para marcar `is_dynamic`
-/// durante o parse, sem custo extra de varredura.
-#[inline]
-fn is_dynamic_expr(expression: u8) -> bool {
-	expression == InternalExpression::Dynamic as u8
-		|| expression == InternalExpression::DynamicCatchAll as u8
-		|| expression == InternalExpression::DynamicOptionalCatchAll as u8
-		|| expression == InternalExpression::Wildcard as u8
-		|| expression == InternalExpression::Variable as u8
 }
 
 pub struct AstParser {
 	units: Vec<u16>,
-	len: usize,
-	id_counter: u32,
-	has_catch_all: bool,
-	is_dynamic: bool,
+	nodes: Vec<Node>,
 	errors: Vec<ErrorLog>,
+	next_id: u32,
+	is_dynamic: bool,
+	has_catch_all: bool,
 }
+
+/// The `Variable` inside a parameter node.
+pub fn variable_of(node: &Node) -> Option<&Node> {
+	node.children.iter().find(|child| child.expression == VARIABLE)
+}
+
+/// Name of a declaration node (`id` in `id.number`).
+pub fn declared_name(units: &[u16], node: &Node) -> String {
+	let units = &units[node.start as usize..node.end as usize];
+	let end = units.iter().position(|unit| matches!(*unit, DOT | EQUALS)).unwrap_or(units.len());
+	String::from_utf16_lossy(&units[..end]).trim().to_string()
+}
+
+/// A bracket segment: the declaration between the brackets and the position after them.
+struct Bracket {
+	inner: usize,
+	close: usize,
+	after: usize,
+	is_double: bool,
+	is_catch_all: bool,
+}
+
+/// Why a bracket segment was refused, and where.
+struct Refusal(&'static str, String, usize, usize);
 
 impl AstParser {
 	pub fn parse(input: &str) -> ParsedAst {
-		let units: Vec<u16> = input.encode_utf16().collect();
-		let len = units.len();
 		let mut parser = AstParser {
-			units,
-			len,
-			id_counter: 0,
-			has_catch_all: false,
-			is_dynamic: false,
+			units: input.encode_utf16().collect(),
+			nodes: Vec::new(),
 			errors: Vec::new(),
+			next_id: 0,
+			is_dynamic: false,
+			has_catch_all: false,
 		};
-		let nodes = parser.parse_rec(NONE, 0, true, false);
-		let is_dynamic = parser.is_dynamic;
-		ParsedAst { nodes, errors: parser.errors, units: parser.units, is_dynamic }
+		let path_start = parser.parse_origin();
+		parser.parse_path(path_start);
+		ParsedAst { nodes: parser.nodes, errors: parser.errors, units: parser.units, is_dynamic: parser.is_dynamic }
 	}
 
-	#[inline]
+	fn at(&self, index: usize) -> u16 {
+		self.units.get(index).copied().unwrap_or(0)
+	}
+
+	fn text(&self, start: usize, end: usize) -> String {
+		String::from_utf16_lossy(&self.units[start..end])
+	}
+
+	/// First index at or after `from` whose unit satisfies `stop`, or the input length.
+	fn find(&self, from: usize, stop: impl Fn(u16) -> bool) -> usize {
+		self.find_before(from, self.units.len(), stop)
+	}
+
+	/// First index in `from..end` whose unit satisfies `stop`, or `end`.
+	fn find_before(&self, from: usize, end: usize, stop: impl Fn(u16) -> bool) -> usize {
+		self.units[from..end].iter().position(|unit| stop(*unit)).map_or(end, |offset| from + offset)
+	}
+
+	fn error(&mut self, code: &'static str, message: String, start: usize, end: usize) {
+		push_error(&mut self.errors, ErrorLog { code, message, start: start as u32, end: end as u32 });
+	}
+
 	fn id(&mut self) -> u8 {
-		let id = self.id_counter as u8;
-		self.id_counter += 1;
+		let id = self.next_id as u8;
+		self.next_id += 1;
 		id
 	}
 
-	/// `this.input.charCodeAt(i)` — returns -1 for out-of-range (JS `NaN`).
-	#[inline]
-	fn cc(&self, i: isize) -> i32 {
-		if i < 0 || i as usize >= self.len {
-			-1
-		} else {
-			self.units[i as usize] as i32
-		}
-	}
-
-	/// `this.input.slice(start, end)` (UTF-16, clamped).
-	fn slice(&self, start: usize, end: usize) -> String {
-		let s = start.min(self.len);
-		let e = end.min(self.len);
-		if s >= e {
-			return String::new();
-		}
-		String::from_utf16_lossy(&self.units[s..e])
-	}
-
-	/// Marca `has_catch_all` (usado para validar segmentos após catch-all) e
-	/// `is_dynamic` (rota tem `:var`, `[id]`, `[...slug]`, `[[...slug]]` ou `*`).
-	/// Replaces the old per-char `Vec<u8>` membership push/scan.
-	#[inline]
-	fn mark(&mut self, expr: u8) {
-		if expr == InternalExpression::DynamicCatchAll as u8
-			|| expr == InternalExpression::DynamicOptionalCatchAll as u8
-			|| expr == InternalExpression::Wildcard as u8
-		{
-			self.has_catch_all = true;
-		}
-		if is_dynamic_expr(expr) {
-			self.is_dynamic = true;
-		}
-	}
-
-	/// Reverse token name used only in non-asserted diagnostic strings.
-	fn raw_token_name(code: i32) -> String {
-		match code {
-			38 => "Ampersand".into(),
-			58 => "Colon".into(),
-			47 => "Slash".into(),
-			63 => "Query".into(),
-			59 => "Semicolon".into(),
-			_ => String::new(),
-		}
-	}
-
-	fn push_error(&mut self, code: &'static str, message: String, start: usize, end: usize) {
-		self.errors.push(ErrorLog {
-			code,
-			message,
-			start: start as u32,
-			end: end as u32,
-		});
-	}
-
-	fn make_node(&mut self, expression: u8, start: usize, end: usize, optional: bool) -> Node {
-		if is_dynamic_expr(expression) {
-			self.is_dynamic = true;
-		}
+	fn node(&mut self, expression: u8, start: usize, end: usize, node_type: u8, optional: bool) -> Node {
 		let id = self.id();
-		Node::new(id, expression, start as u32, end as u32, String::new(), default_type(expression), optional)
+		Node::new(id, expression, start as u32, end as u32, node_type, optional)
 	}
 
-	#[allow(clippy::too_many_arguments)]
-	fn parse_rec(
-		&mut self,
-		mut state: u8,
-		start_index: usize,
-		is_root_level: bool,
-		is_inside_dynamic: bool,
-	) -> Vec<Node> {
-		let mut nodes: Vec<Node> = Vec::new();
+	fn push_leaf(&mut self, expression: u8, start: usize, end: usize) {
+		let node = self.node(expression, start, end, NONE, false);
+		self.nodes.push(node);
+	}
 
-		let mut token_start = start_index;
-		let mut token_end = start_index;
-		let mut is_optional = state == InternalExpression::DynamicOptionalCatchAll as u8;
+	/// Reads `scheme://host:port` or a bare `host:port` / `host/`, and returns where the path begins.
+	fn parse_origin(&mut self) -> usize {
+		let first = self.find(0, is_grammar_token);
+		let has_scheme =
+			first > 0 && self.at(first) == COLON && self.at(first + 1) == SLASH && self.at(first + 2) == SLASH;
 
-		let mut index = start_index;
-		while index < self.len {
-			let char_code = self.cc(index as isize);
-			let next_char_code = self.cc(index as isize + 1);
+		let host = if has_scheme {
+			self.push_leaf(OriginExpression::Protocol as u8, 0, first);
+			first + 3
+		} else {
+			0
+		};
+		let host_end = self.find(host, |unit| unit != DOT && is_grammar_token(unit));
 
-			self.mark(state);
-
-			let is_dot_literal_outside_var = (state == OriginExpression::Hostname as u8
-				|| state == InternalExpression::Path as u8)
-				&& char_code == TYPE_ANNOTATION as i32;
-			let is_grammar = (is_grammar_token(char_code as u16) || char_code == ASTERISK as i32)
-				&& !is_dot_literal_outside_var;
-
-			let has_catch_all = self.has_catch_all;
-
-			// --- syntactic validations ---
-			if has_catch_all && char_code == SLASH as i32 {
-				self.push_error(
-					"E_INVALID_SYNTAX",
-					"Unexpected route segment. No further path segments are allowed after a catch-all segment."
-						.into(),
-					index,
-					index + 1,
-				);
-			}
-
-			if state == InternalExpression::Path as u8
-				&& char_code == SLASH as i32
-				&& state != OriginExpression::Hostname as u8
-			{
-				self.push_error(
-					"E_CONSECUTIVE_SLASHES",
-					"Consecutive slashes are not allowed in the path.".into(),
-					index,
-					index + 1,
-				);
-			}
-
-			// --- text content processing ---
-			if !is_grammar {
-				let is_delimiter_code = next_char_code <= 0
-					|| (is_grammar_token(next_char_code as u16)
-						&& !((state == OriginExpression::Hostname as u8
-							|| state == InternalExpression::Path as u8)
-							&& next_char_code == TYPE_ANNOTATION as i32));
-
-				if (state == InternalExpression::Path as u8
-					|| state == InternalExpression::Variable as u8)
-					&& (next_char_code == AMPERSAND_CC as i32 || next_char_code == COLON as i32)
-				{
-					let nc = self.cc(index as isize + 1);
-					let ch = if nc >= 0 {
-						String::from_utf16_lossy(&[nc as u16])
-					} else {
-						String::new()
-					};
-					self.push_error(
-						"E_INVALID_SYNTAX",
-						format!(
-							"Unexpected token '{}'. A path segment or variable cannot be followed by '{}'.",
-							ch,
-							Self::raw_token_name(next_char_code)
-						),
-						index + 1,
-						index + 2,
-					);
-				}
-
-				if is_inside_dynamic
-					&& (is_grammar || is_delimiter_code)
-					&& next_char_code != RBRACKET as i32
-				{
-					let current_character = {
-						let c = self.cc(index as isize);
-						if c >= 0 { String::from_utf16_lossy(&[c as u16]) } else { String::new() }
-					};
-					self.push_error(
-						"E_INVALID_SYNTAX",
-						format!(
-							"Unexpected delimiter '{}' inside a dynamic segment '[{}]'.",
-							current_character,
-							self.slice(token_end, index + 1)
-						),
-						index,
-						index + 1,
-					);
-				}
-
-				if state == InternalExpression::Parameter as u8
-					&& (next_char_code == COLON as i32
-						|| next_char_code == SLASH as i32
-						|| next_char_code == QUERY as i32)
-				{
-					let is_colon_token = next_char_code == COLON as i32;
-					let nc = self.cc(index as isize + 1);
-					let ch = if nc >= 0 { String::from_utf16_lossy(&[nc as u16]) } else { String::new() };
-					let message = if is_colon_token {
-						"A search parameter cannot be followed by a variable (':'). Use '.' to define a type or value."
-							.to_string()
-					} else {
-						format!(
-							"Unexpected token '{}'. A search parameter cannot be followed by '{}'.",
-							ch,
-							Self::raw_token_name(next_char_code)
-						)
-					};
-					self.push_error("E_INVALID_SYNTAX", message, index + 1, index + 2);
-				}
-
-				if !is_delimiter_code {
-					index += 1;
-					continue;
-				}
-
-				// switch (state)
-				if state == OriginExpression::Hostname as u8 {
-					let n = self.make_node(state, token_start, index + 1, false);
-					nodes.push(n);
-					token_start = index + 1;
-
-					if next_char_code == COLON as i32 {
-						index += 2;
-						token_start = index;
-						state = OriginExpression::Port as u8;
-						index += 1;
-						continue;
-					}
-					state = NONE;
-					index += 1;
-					continue;
-				} else if state == OriginExpression::Port as u8
-					|| state == InternalExpression::Fragment as u8
-					|| state == InternalExpression::Path as u8
-				{
-					// pushSimpleNode(index + 1)
-					let n = self.make_node(state, token_start, index + 1, is_optional);
-					nodes.push(n);
-					token_start = index + 1;
-					state = NONE;
-					is_optional = false;
-					index += 1;
-					continue;
-				} else if state == NONE {
-					token_end = if token_end <= token_start { index + 1 } else { token_end };
-
-					let has_scheme_separator = next_char_code == COLON as i32
-						&& self.cc(index as isize + 2) == SLASH as i32
-						&& self.cc(index as isize + 3) == SLASH as i32;
-
-					if has_scheme_separator {
-						let n = self.make_node(OriginExpression::Protocol as u8, token_start, token_end, false);
-						nodes.push(n);
-						index = token_end + 2;
-						token_start = index + 1;
-						state = OriginExpression::Hostname as u8;
-						index += 1;
-						continue;
-					}
-
-					if next_char_code != COLON as i32 && next_char_code != SLASH as i32 {
-						let n = self.make_node(InternalExpression::Parameter as u8, token_start, token_end, false);
-						nodes.push(n);
-						token_start = token_end;
-						index += 1;
-						continue;
-					}
-
-					let n = self.make_node(OriginExpression::Hostname as u8, token_start, token_end, false);
-					nodes.push(n);
-
-					if next_char_code == COLON as i32 {
-						index += 2;
-						token_start = index;
-						state = OriginExpression::Port as u8;
-					}
-					index += 1;
-					continue;
-				} else {
-					// default branch
-					token_end = index + 1;
-					let mapped_content_type = if state == InternalExpression::Type as u8 {
-						content_type_map(&self.slice(token_start, token_end))
-					} else {
-						None
-					};
-
-					if state == InternalExpression::Type as u8
-						&& mapped_content_type == Some(ContentTypes::Enum as u8)
-						&& next_char_code == LBRACKET as i32
-					{
-						let mut depth = 1i32;
-						let mut j = index + 2;
-						while j < self.len && depth > 0 {
-							let c = self.cc(j as isize);
-							if c == LBRACKET as i32 {
-								depth += 1;
-							} else if c == RBRACKET as i32 {
-								depth -= 1;
-							}
-							j += 1;
-						}
-						if depth != 0 {
-							self.push_error(
-								"E_INVALID_SYNTAX",
-								"Unclosed '[' in enum type annotation.".into(),
-								index + 1,
-								self.len,
-							);
-						}
-						token_end = j;
-					}
-					if mapped_content_type.is_some() && !nodes.is_empty() {
-						let mapped = mapped_content_type.unwrap();
-						let last = nodes.last_mut().unwrap();
-						let target = if !last.children.is_empty() {
-							&mut last.children[0]
-						} else {
-							last
-						};
-						target.node_type = mapped;
-						target.end = token_end as u32;
-					} else {
-						let n = self.make_node(state, token_start, token_end, is_optional);
-						nodes.push(n);
-					}
-
-					if !is_root_level
-						&& (state == InternalExpression::Parameter as u8
-							|| state == InternalExpression::Type as u8
-							|| state == InternalExpression::InternalDefault as u8
-							|| state == InternalExpression::Variable as u8)
-						&& next_char_code != AMPERSAND_CC as i32
-						&& (next_char_code == HASH as i32
-							|| next_char_code == SLASH as i32
-							|| next_char_code == QUERY as i32)
-					{
-						return nodes;
-					}
-
-					token_start = token_end;
-					state = NONE;
-					is_optional = false;
-					index = token_end - 1;
-					index += 1;
-					continue;
-				}
-			}
-
-			// --- grammar token processing ---
-			let cc = char_code;
-			if cc == TILDE as i32 {
-				is_optional = true;
-				token_start = index + 1;
-				index += 1;
-				continue;
-			} else if cc == COLON as i32 {
-				index = self.parse_delimited_expression(
-					&mut nodes,
-					&mut state,
-					&mut token_start,
-					&mut is_optional,
-					InternalExpression::Variable as u8,
-					InternalExpression::Dynamic as u8,
-					NONE,
-					1,
-					0,
-					false,
-				);
-				index += 1;
-				continue;
-			} else if cc == QUERY as i32 {
-				index = self.parse_delimited_expression(
-					&mut nodes,
-					&mut state,
-					&mut token_start,
-					&mut is_optional,
-					InternalExpression::Parameter as u8,
-					QUERY,
-					NONE,
-					1,
-					0,
-					false,
-				);
-				index += 1;
-				continue;
-			} else if cc == HASH as i32 {
-				index = self.parse_delimited_expression(
-					&mut nodes,
-					&mut state,
-					&mut token_start,
-					&mut is_optional,
-					InternalExpression::Fragment as u8,
-					HASH,
-					ContentTypes::String as u8,
-					1,
-					0,
-					false,
-				);
-				index += 1;
-				continue;
-			} else if cc == ASTERISK as i32 {
-				let n = self.make_node(InternalExpression::Wildcard as u8, index, index + 1, false);
-				nodes.push(n);
-				// falls through to getState
-			} else if cc == LBRACKET as i32 {
-				let is_double_bracket_open = self.cc(index as isize + 1) == LBRACKET as i32;
-				let inner_start_index = index + if is_double_bracket_open { 2 } else { 1 };
-
-				let mut ellipsis_dot_count = 0usize;
-				let mut ellipsis_index = inner_start_index;
-				while self.cc(ellipsis_index as isize) == TYPE_ANNOTATION as i32 {
-					ellipsis_dot_count += 1;
-					ellipsis_index += 1;
-				}
-
-				let is_catch_all_segment = ellipsis_dot_count == 3;
-
-				if ellipsis_dot_count > 0 && ellipsis_dot_count != 3 {
-					self.push_error(
-						"E_INVALID_CATCH_ALL",
-						"Invalid catch-all syntax. Expected \u{2018}...\u{2019} but found an incomplete sequence."
-							.into(),
-						index,
-						ellipsis_index,
-					);
-				}
-
-				let mut block_start_offset: usize = if is_double_bracket_open { 2 } else { 1 };
-				let block_end_offset: usize = if is_double_bracket_open { 2 } else { 1 };
-
-				if is_catch_all_segment {
-					block_start_offset += 3;
-				} else if ellipsis_dot_count > 0 {
-					block_start_offset += ellipsis_dot_count;
-				}
-
-				if is_double_bracket_open {
-					is_optional = true;
-				}
-
-				let dynamic_expression = if is_catch_all_segment {
-					if is_double_bracket_open {
-						InternalExpression::DynamicOptionalCatchAll as u8
-					} else {
-						InternalExpression::DynamicCatchAll as u8
-					}
-				} else {
-					InternalExpression::Dynamic as u8
-				};
-
-				index = self.parse_delimited_expression(
-					&mut nodes,
-					&mut state,
-					&mut token_start,
-					&mut is_optional,
-					InternalExpression::Variable as u8,
-					dynamic_expression,
-					ContentTypes::String as u8,
-					block_start_offset,
-					block_end_offset,
-					true,
-				);
-				index += 1;
-				continue;
-			} else if cc == RBRACKET as i32 {
-				let is_double_bracket_close = self.cc(index as isize + 1) == RBRACKET as i32;
-				if !is_root_level {
-					return nodes;
-				}
-				if is_double_bracket_close {
-					index += 1;
-				}
-				// falls through to getState
-			}
-
-			// post-switch: state = getState(charCode); tokenStart = index + 1
-			state = Self::get_state(char_code);
-			token_start = index + 1;
-			index += 1;
+		if host_end == host {
+			return host;
+		}
+		if !has_scheme && !matches!(self.at(host_end), COLON | SLASH) {
+			// No authority and no leading slash: a bare list such as `a=1&b=2`.
+			let end = self.find(0, |unit| matches!(unit, QUERY | HASH));
+			let items = self.parse_items(0, end);
+			self.nodes.extend(items);
+			return end;
 		}
 
+		self.push_leaf(OriginExpression::Hostname as u8, host, host_end);
+		if self.at(host_end) != COLON {
+			return host_end;
+		}
+		let port_end = self.find(host_end + 1, is_grammar_token);
+		if port_end > host_end + 1 {
+			self.push_leaf(OriginExpression::Port as u8, host_end + 1, port_end);
+		}
+		port_end
+	}
+
+	fn parse_path(&mut self, start: usize) {
+		let mut index = start;
+		let mut segment = start;
+		while index < self.units.len() {
+			match self.at(index) {
+				SLASH => {
+					if self.has_catch_all {
+						self.error(
+							SYNTAX,
+							"Unexpected route segment. No further path segments are allowed after a catch-all segment.".into(),
+							index,
+							index + 1,
+						);
+					}
+					if index > start && self.at(index - 1) == SLASH {
+						self.error(
+							"E_CONSECUTIVE_SLASHES",
+							"Consecutive slashes are not allowed in the path.".into(),
+							index,
+							index + 1,
+						);
+					}
+					index += 1;
+					segment = index;
+				}
+				QUERY => index = self.parse_query(index),
+				HASH => index = self.parse_fragment(index),
+				ASTERISK => {
+					self.push_leaf(InternalExpression::Wildcard as u8, index, index + 1);
+					self.is_dynamic = true;
+					self.has_catch_all = true;
+					index += 1;
+				}
+				COLON => {
+					if index > segment {
+						self.unexpected_in_path(index);
+					}
+					index = self.parse_colon(index);
+				}
+				LBRACKET => index = self.parse_bracket(index),
+				_ => index = self.parse_text(index, index == segment),
+			}
+		}
+	}
+
+	fn unexpected_in_path(&mut self, index: usize) {
+		let (token, name) = match self.at(index) {
+			COLON => (':', "Colon"),
+			AMPERSAND => ('&', "Ampersand"),
+			_ => (';', "Semicolon"),
+		};
+		self.error(
+			SYNTAX,
+			format!("Unexpected token '{token}'. A path segment or variable cannot be followed by '{name}'."),
+			index,
+			index + 1,
+		);
+	}
+
+	/// Static text of a segment. A leading `~` marks the segment as optional.
+	fn parse_text(&mut self, index: usize, is_segment_start: bool) -> usize {
+		let end = self.find(index, |unit| matches!(unit, SLASH | QUERY | HASH | COLON | LBRACKET | ASTERISK));
+		for position in index..end {
+			if matches!(self.at(position), AMPERSAND | SEMICOLON) {
+				self.unexpected_in_path(position);
+			}
+		}
+		let optional = is_segment_start && self.at(index) == TILDE;
+		let start = index + usize::from(optional);
+		if end > start {
+			let node = self.node(PATH, start, end, NONE, optional);
+			self.nodes.push(node);
+		}
+		end
+	}
+
+	/// `:name`, `:~name`, `:name.type`, `:name.type=default`.
+	fn parse_colon(&mut self, index: usize) -> usize {
+		let end = self.declaration_end(index + 1, |unit| {
+			matches!(unit, SLASH | QUERY | HASH | COLON | LBRACKET | ASTERISK | AMPERSAND | SEMICOLON)
+		});
+		self.is_dynamic = true;
+		let mut parent = self.node(InternalExpression::Dynamic as u8, index, end, NONE, false);
+		parent.children = self.parse_declaration(VARIABLE, index + 1, end);
+		parent.optional = parent.children.iter().any(|child| child.optional);
+		self.check_colon_name(index, end);
+		self.nodes.push(parent);
+		end
+	}
+
+	/// The name of the `:name` in `index..end` must exist and hold no pattern.
+	fn check_colon_name(&mut self, index: usize, end: usize) {
+		let start = index + 1 + usize::from(index + 1 < end && self.at(index + 1) == TILDE);
+		let name_end = self.find_before(start, end, |unit| matches!(unit, DOT | EQUALS | OPEN_PAREN | CLOSE_PAREN));
+		if matches!(self.at(name_end), OPEN_PAREN | CLOSE_PAREN) && name_end < end {
+			let name = self.text(start, name_end);
+			let pattern = self.text(start, end);
+			self.error(
+				SYNTAX,
+				format!("Patterns are not supported in '{pattern}'. Declare a type instead, such as ':{name}.number' or ':{name}.enum[a,b]'."),
+				index,
+				end,
+			);
+		} else if self.units[start..name_end].iter().all(|unit| *unit == SPACE) {
+			self.error(SYNTAX, "Expected a parameter name after ':'.".into(), index, end);
+		}
+	}
+
+	/// `[name]`, `[~name]`, `[[name]]`, `[name.type=default]`, `[...name]` and `[[...name]]`.
+	/// A malformed segment is reported and kept as static text.
+	fn parse_bracket(&mut self, index: usize) -> usize {
+		let bracket = match self.scan_bracket(index) {
+			Ok(bracket) => bracket,
+			Err(Refusal(code, message, start, end)) => {
+				self.error(code, message, start, end);
+				let segment_end = self.find(index, |unit| matches!(unit, SLASH | QUERY | HASH));
+				self.push_leaf(PATH, index, segment_end);
+				return segment_end;
+			}
+		};
+
+		let expression = match (bracket.is_catch_all, bracket.is_double) {
+			(true, true) => InternalExpression::DynamicOptionalCatchAll,
+			(true, false) => InternalExpression::DynamicCatchAll,
+			_ => InternalExpression::Dynamic,
+		};
+		self.is_dynamic = true;
+		self.has_catch_all |= bracket.is_catch_all;
+
+		let mut parent = self.node(expression as u8, index, bracket.after, ContentTypes::String as u8, false);
+		parent.children = self.parse_declaration(VARIABLE, bracket.inner, bracket.close);
+		parent.optional = bracket.is_double || parent.children.iter().any(|child| child.optional);
+		self.nodes.push(parent);
+
+		if self.at(bracket.after) == DOT {
+			let end = self.find(bracket.after, |unit| matches!(unit, SLASH | QUERY | HASH | LBRACKET));
+			let suffix = self.text(bracket.after, end);
+			let brackets = if bracket.is_double { ("[[", "]]") } else { ("[", "]") };
+			let inner = self.text(bracket.inner, bracket.close);
+			self.error(
+				SYNTAX,
+				format!(
+					"Unexpected '{suffix}' after a bracket segment. The type goes inside the brackets: '{}{inner}{suffix}{}'.",
+					brackets.0, brackets.1
+				),
+				bracket.after,
+				end,
+			);
+		}
+		bracket.after
+	}
+
+	/// Finds the closing bracket of the segment at `index` (skipping the list of
+	/// `enum[...]`) and checks the declaration inside it.
+	fn scan_bracket(&self, index: usize) -> Result<Bracket, Refusal> {
+		let is_double = self.at(index + 1) == LBRACKET;
+		let mut inner = index + if is_double { 2 } else { 1 };
+
+		let mut depth = 0usize;
+		let mut close = inner;
+		loop {
+			match self.at(close) {
+				LBRACKET => depth += 1,
+				RBRACKET if depth == 0 => break,
+				RBRACKET => depth -= 1,
+				SLASH | QUERY | HASH | 0 => {
+					return Err(Refusal(SYNTAX, "Unclosed '['. Expected a closing bracket.".into(), index, close));
+				}
+				_ => {}
+			}
+			close += 1;
+		}
+		if is_double && self.at(close + 1) != RBRACKET {
+			let message = "Expected ']]' to close the optional bracket segment.".into();
+			return Err(Refusal(SYNTAX, message, close, (close + 2).min(self.units.len())));
+		}
+		let after = close + if is_double { 2 } else { 1 };
+
+		let dots = self.units[inner..close].iter().take_while(|unit| **unit == DOT).count();
+		if dots >= 2 && dots != 3 {
+			let message = "Invalid catch-all syntax. Expected '...' but found an incomplete sequence.".into();
+			return Err(Refusal("E_INVALID_CATCH_ALL", message, index, inner + dots));
+		}
+		let is_catch_all = dots == 3;
+		if is_catch_all {
+			inner += 3;
+		}
+		self.check_bracket_text(inner, close, is_catch_all)
+			.map_err(|message| Refusal(SYNTAX, message, inner, close))?;
+		Ok(Bracket { inner, close, after, is_double, is_catch_all })
+	}
+
+	fn check_bracket_text(&self, start: usize, end: usize, is_catch_all: bool) -> Result<(), String> {
+		let text = self.text(start, end);
+		if text.trim().is_empty() {
+			return Err(if is_catch_all {
+				"Empty catch-all segment. Expected a parameter name after '...'.".into()
+			} else {
+				"Empty bracket segment. Expected a parameter name.".into()
+			});
+		}
+		if text.trim() != text {
+			return Err("Bracket segment cannot contain surrounding spaces.".into());
+		}
+		let declaration = if is_catch_all { &text } else { text.strip_prefix('~').unwrap_or(&text) };
+		if let Some(name) = declaration.strip_prefix("...") {
+			return Err(format!("An optional catch-all segment is written '[[...{name}]]'."));
+		}
+		let name_end = declaration.find(['.', '=']).unwrap_or(declaration.len());
+		let name = &declaration[..name_end];
+		if name.is_empty() {
+			return Err("Bracket segment needs a name before the type.".into());
+		}
+		if name.contains([':', '&', ';', '[', ']', ',', '*', '~']) || name.contains(char::is_whitespace) {
+			return Err(format!("Unexpected delimiter in bracket segment '{name}'."));
+		}
+		if is_catch_all && name_end < declaration.len() {
+			return Err("Catch-all segments cannot have a type annotation or a default value.".into());
+		}
+		Ok(())
+	}
+
+	fn parse_query(&mut self, index: usize) -> usize {
+		let end = self.find(index + 1, |unit| unit == HASH);
+		if end == index + 1 {
+			self.check_empty_query(index);
+		}
+		let mut parent = self.node(QUERY as u8, index, end, NONE, false);
+		parent.children = self.parse_items(index + 1, end);
+		parent.optional = parent.children.iter().any(|child| child.optional);
+		self.nodes.push(parent);
+		end
+	}
+
+	/// `/:id?` is how other routers write an optional parameter. Here it is an empty query.
+	fn check_empty_query(&mut self, index: usize) {
+		let Some(parameter) = self.nodes.last().filter(|node| node.end as usize == index) else { return };
+		let Some(variable) = variable_of(parameter) else { return };
+		let name = declared_name(&self.units, variable);
+		let optional = match parameter.expression == InternalExpression::Dynamic as u8 {
+			true if self.at(parameter.start as usize) == COLON => format!(":~{name}"),
+			true => format!("[~{name}]"),
+			false => format!("[[...{name}]]"),
+		};
+		let message = format!("Unexpected '?' after a parameter. An optional parameter is written '{optional}'.");
+		self.error(SYNTAX, message, index, index + 1);
+	}
+
+	/// The fragment is literal text: everything after the first `#`.
+	fn parse_fragment(&mut self, index: usize) -> usize {
+		let end = self.units.len();
+		let mut parent = self.node(HASH as u8, index, end, ContentTypes::String as u8, false);
+		if end > index + 1 {
+			parent.children.push(self.node(InternalExpression::Fragment as u8, index + 1, end, NONE, false));
+		}
+		self.nodes.push(parent);
+		end
+	}
+
+	/// Query declarations separated by `&` or `;`.
+	fn parse_items(&mut self, start: usize, end: usize) -> Vec<Node> {
+		let mut nodes = Vec::new();
+		let mut index = start;
+		while index < end {
+			let item_end = self.declaration_end(index, |unit| matches!(unit, AMPERSAND | SEMICOLON | HASH)).min(end);
+			self.check_query_item(index, item_end);
+			nodes.extend(self.parse_declaration(PARAMETER, index, item_end));
+			index = item_end + 1;
+		}
 		nodes
 	}
 
-	#[allow(clippy::too_many_arguments)]
-	fn parse_delimited_expression(
-		&mut self,
-		nodes: &mut Vec<Node>,
-		state: &mut u8,
-		token_start: &mut usize,
-		is_optional: &mut bool,
-		expression_state: u8,
-		delimiter_type: u8,
-		node_type: u8,
-		start_offset: usize,
-		end_offset: usize,
-		is_inside_dynamic: bool,
-	) -> usize {
-		self.mark(delimiter_type);
-
-		let parent_id = self.id();
-		let result = self.parse_rec(expression_state, *token_start + start_offset, false, is_inside_dynamic);
-
-		let end_index = if let Some(last) = result.last() {
-			last.end as usize
-		} else {
-			*token_start + start_offset
-		};
-		let has_optional = result.iter().any(|n| n.optional);
-
-		let mut parent = Node::new(
-			parent_id,
-			delimiter_type,
-			*token_start as u32,
-			(end_index + end_offset) as u32,
-			String::new(),
-			node_type,
-			has_optional || *is_optional,
-		);
-		parent.set_children(result);
-		nodes.push(parent);
-
-		*state = NONE;
-		*token_start = end_index + end_offset;
-		*is_optional = false;
-
-		// returns `tokenStart - 1`
-		token_start.wrapping_sub(1)
+	fn check_query_item(&mut self, start: usize, end: usize) {
+		let mut in_default = false;
+		for position in start..end {
+			let message = match self.at(position) {
+				EQUALS => {
+					in_default = true;
+					continue;
+				}
+				SLASH => "Unexpected token '/'. A search parameter cannot be followed by 'Slash'.",
+				QUERY if !in_default => "Unexpected token '?'. A search parameter cannot be followed by 'Query'.",
+				COLON if !in_default => {
+					"A search parameter cannot be followed by a variable (':'). Use '.' to define a type or value."
+				}
+				_ => continue,
+			};
+			self.error(SYNTAX, message.into(), position, position + 1);
+		}
 	}
 
-	fn get_state(char_code: i32) -> u8 {
-		match char_code {
-			c if c == SLASH as i32 => InternalExpression::Path as u8,
-			c if c == TYPE_ANNOTATION as i32 => InternalExpression::Type as u8,
-			c if c == EQUALS as i32 => InternalExpression::InternalDefault as u8,
-			c if c == AMPERSAND_CC as i32 || c == SEMICOLON_CC as i32 => {
-				InternalExpression::Parameter as u8
+	/// End of a declaration that starts at `start`: the first `stop` unit outside the list of a type (`enum[...]`).
+	fn declaration_end(&self, start: usize, stop: impl Fn(u16) -> bool) -> usize {
+		let name_end = self.find(start, |unit| stop(unit) || matches!(unit, DOT | EQUALS));
+		if self.at(name_end) != DOT {
+			return self.find(name_end, stop);
+		}
+		let type_end = self.find(name_end, |unit| stop(unit) || matches!(unit, EQUALS | LBRACKET));
+		self.find(if self.at(type_end) == LBRACKET { self.list_end(type_end) } else { type_end }, stop)
+	}
+
+	/// Position after the bracket that closes the list opened at `open`.
+	fn list_end(&self, open: usize) -> usize {
+		let mut depth = 0usize;
+		for index in open..self.units.len() {
+			match self.at(index) {
+				LBRACKET => depth += 1,
+				RBRACKET => depth -= 1,
+				_ => {}
 			}
-			c if c == ASTERISK as i32 => InternalExpression::Wildcard as u8,
-			c if c == COMMA as i32 => InternalExpression::Dynamic as u8,
-			_ => NONE,
+			if depth == 0 {
+				return index + 1;
+			}
+		}
+		self.units.len()
+	}
+
+	/// `[~]name[.type][=default]` in `start..end`: the declaration node, then the
+	/// rejected type (if any) and the default value (if any).
+	fn parse_declaration(&mut self, expression: u8, start: usize, end: usize) -> Vec<Node> {
+		let optional = start < end && self.at(start) == TILDE;
+		let start = start + usize::from(optional);
+		let name_end = self.find_before(start, end, |unit| matches!(unit, DOT | EQUALS));
+		let has_type = name_end < end && self.at(name_end) == DOT;
+		let type_end = if has_type { self.type_end(name_end + 1, end) } else { name_end };
+
+		let annotation = if has_type { self.text(name_end + 1, type_end) } else { String::new() };
+		let known = content_type_from_annotation(&annotation);
+		let is_enum = known == Some(ContentTypes::Enum as u8);
+		let variants = if is_enum { parse_enum_variants_from_annotation(&annotation) } else { None };
+
+		let mut nodes = Vec::new();
+		let mut unknown = None;
+		if annotation.contains('[') && (!is_enum || variants.is_none() || !annotation.ends_with(']')) {
+			let open = name_end + 1 + annotation.encode_utf16().take_while(|unit| *unit != LBRACKET).count();
+			let message = if is_enum && variants.is_none() {
+				"Unclosed '[' in enum type annotation.".into()
+			} else if is_enum {
+				format!("Unexpected text after the enum list in '{annotation}'.")
+			} else {
+				format!("Type '{annotation}' does not accept parameters.")
+			};
+			self.error(SYNTAX, message, open, type_end);
+		} else if known.is_none() && !annotation.is_empty() {
+			self.error(
+				SYNTAX,
+				format!("Unknown type annotation '{annotation}'. Allowed: string, number, boolean, array, enum[...]."),
+				name_end + 1,
+				type_end,
+			);
+			unknown = Some(name_end + 1);
+		}
+
+		let declaration_end = if known.is_some() { type_end } else { name_end };
+		if declaration_end > start {
+			let node_type = known.unwrap_or(ContentTypes::String as u8);
+			nodes.push(self.node(expression, start, declaration_end, node_type, optional));
+		}
+		if let Some(from) = unknown {
+			nodes.push(self.node(InternalExpression::Type as u8, from, type_end, NONE, false));
+		}
+		if type_end + 1 < end {
+			self.check_default(known, variants.as_deref(), type_end + 1, end);
+			nodes.push(self.node(InternalExpression::InternalDefault as u8, type_end + 1, end, NONE, false));
+		}
+		nodes
+	}
+
+	/// End of a type annotation: the `=` that starts the default value (outside `enum[...]`), or `end`.
+	fn type_end(&self, start: usize, end: usize) -> usize {
+		let stop = self.find_before(start, end, |unit| matches!(unit, EQUALS | LBRACKET));
+		if stop == end || self.at(stop) == EQUALS {
+			return stop;
+		}
+		let after_list = self.list_end(stop).min(end);
+		self.find_before(after_list, end, |unit| unit == EQUALS)
+	}
+
+	/// A default value must be valid for the declared type.
+	fn check_default(&mut self, declared: Option<u8>, variants: Option<&[String]>, start: usize, end: usize) {
+		let value = self.text(start, end);
+		if let Err(error) =
+			crate::controllers::analyze::cast_value(&value, declared.unwrap_or(NONE), start as u32, end as u32, variants)
+		{
+			push_error(&mut self.errors, error);
 		}
 	}
 }

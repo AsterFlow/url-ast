@@ -3,6 +3,7 @@ import { DYNAMIC_EXPRESSIONS, GeneralDelimiters, InternalExpression, OriginExpre
 import { decodeUtf8, encodeUtf8, toView } from '../utils/binary'
 import { AnsiColor, colorize, expressionKeyColorMap } from '../utils/colors'
 import { colorizePath, renderTable } from '../utils/table'
+import { assertInput } from '../utils/input'
 import { parsePathWasm } from '../wasmBridge'
 import { ErrorLog } from './Error'
 import { Node } from './Node'
@@ -16,31 +17,34 @@ export class AST<const Path extends string> {
   readonly input: Path
   readonly errors: ErrorLog[] = []
   readonly nodes: Node[]
+  /** Every node in document order. */
   readonly flatNodes: Node[] = []
-  /** `true` quando a rota tem `:var`, `[id]`, `[...slug]`, `[[...slug]]` ou `*`. Calculado no parser Rust/WASM. */
+  /** `true` when the template has `:var`, `[id]`, `[...slug]`, `[[...slug]]` or `*`. Always `false` for a concrete URL. */
   readonly isDynamic: boolean
 
+  /**
+   * @param input - Template or URL to parse.
+   * @param options - Parse mode, or nodes that were already parsed.
+   */
   constructor(input: Path, options?: ASTOptionalOptions) {
+    assertInput(input)
     this.input = input
 
-    let wasmDynamic: boolean | undefined
     if (options?.nodes) {
-      // Reconstruction path (e.g. fromBuffer): nodes are already parsed.
       this.nodes = options.nodes
-    } else {
-      // Engine path: parse in Rust/WASM and decode the shared-memory buffer.
-      const result = parsePathWasm(input)
-      this.nodes = result.nodes
-      for (const error of result.errors) this.errors.push(error)
-      wasmDynamic = result.isDynamic
+      this.flatten(this.nodes)
+      this.isDynamic = options.isDynamic ?? this.hasDynamicExpression()
+      return
     }
 
+    const result = parsePathWasm(input, options?.mode ?? 'template')
+    this.nodes = result.nodes
+    this.errors = result.errors
+    this.isDynamic = result.isDynamic
     this.flatten(this.nodes)
-    // Caminho engine usa a flag do WASM sem varredura extra; reconstrução deriva dos nós.
-    this.isDynamic = wasmDynamic ?? options?.isDynamic ?? this.hasDynamicExpression()
   }
 
-  /** Fallback TS para `fromBuffer`: varre `expressions` com o conjunto único. */
+  /** Whether any node makes the route dynamic. */
   private hasDynamicExpression(): boolean {
     for (const expr of this.expressions) {
       if (DYNAMIC_EXPRESSIONS.has(expr)) return true
@@ -95,11 +99,9 @@ export class AST<const Path extends string> {
       || (propertyNode.expression !== InternalExpression.Parameter && propertyNode.expression !== InternalExpression.Variable)
     ) return
 
-    // Tentar encontrar o nó de valor (Type ou Parameter) nos nós flat após o propertyNode
-    const allFlat = Object.values(this.flatNodes)
-    const idx = allFlat.indexOf(propertyNode)
-    if (idx !== -1 && idx + 1 < allFlat.length) {
-      const nextNode = allFlat[idx + 1]!
+    const idx = this.flatNodes.indexOf(propertyNode)
+    if (idx !== -1 && idx + 1 < this.flatNodes.length) {
+      const nextNode = this.flatNodes[idx + 1]!
       if (
         nextNode.expression === InternalExpression.Type
         || nextNode.expression === InternalExpression.Default
@@ -118,7 +120,7 @@ export class AST<const Path extends string> {
    */
   private flatten(nodes: Node[]) {
     for (const node of nodes) {
-      this.flatNodes[node.id] = node
+      this.flatNodes.push(node)
       this.expressions.add(node.expression)
       if (node.body.length > 0) this.flatten(node.body)
     }

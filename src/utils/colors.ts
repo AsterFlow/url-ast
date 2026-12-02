@@ -36,7 +36,7 @@ export const contentTypeColorMap: Record<number, AnsiColor> = {
   [ContentTypes.Enum]: AnsiColor.BrightCyan,
 }
 
-// Cores distribuídas visando hierarquia visual e separação de contexto
+// Each group of tokens has its own hue
 export const expressionKeyColorMap: Record<number, AnsiColor> = {
   // Delimitadores em cinza para reduzir o ruído na leitura da árvore
   [GeneralDelimiters.Hash]: AnsiColor.BrightBlack,
@@ -47,7 +47,7 @@ export const expressionKeyColorMap: Record<number, AnsiColor> = {
   [DynamicVariableDelimiters.Colon]: AnsiColor.BrightBlack,
   [GeneralDelimiters.Comma]: AnsiColor.BrightBlack,
   
-  // Exceções de delimitadores que precisam de destaque
+  // Delimiters that need emphasis
   [CatchAllExpression.Asterisk]: AnsiColor.BrightRed,
   [DynamicVariableDelimiters.LeftBracket]: AnsiColor.White,
   [DynamicVariableDelimiters.RightBracket]: AnsiColor.White,
@@ -61,7 +61,7 @@ export const expressionKeyColorMap: Record<number, AnsiColor> = {
   [OriginExpression.Port]: AnsiColor.BrightYellow,
   [OriginExpression.Separator]: AnsiColor.BrightBlack,
 
-  // Expressões internas com variações complementares
+  // Internal expressions
   [InternalExpression.None]: AnsiColor.Reset,
   [InternalExpression.Path]: AnsiColor.BrightCyan,
   [InternalExpression.Fragment]: AnsiColor.Yellow,
@@ -69,7 +69,7 @@ export const expressionKeyColorMap: Record<number, AnsiColor> = {
   [InternalExpression.Type]: AnsiColor.White,
   [InternalExpression.Variable]: AnsiColor.Cyan,
   
-  // Variações de expressões dinâmicas com gradação de cores
+  // Dynamic expressions, in one gradient
   [InternalExpression.Dynamic]: AnsiColor.Blue,
   [InternalExpression.DynamicCatchAll]: AnsiColor.BrightBlue,
   [InternalExpression.DynamicOptionalCatchAll]: AnsiColor.BrightMagenta,

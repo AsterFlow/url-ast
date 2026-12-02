@@ -1,31 +1,21 @@
-import '../initWasmSync.js'
-import {
-  analyzeFragment,
-  analyzeHostname,
-  analyzeParamsTemplate,
-  analyzePathname,
-  analyzePort,
-  analyzeProtocol,
-  analyzeSearchTemplate,
-  parsePathView,
-} from 'wasm';
-import type { ParserAdapter } from '../utils/types.js';
+import { Analyze } from '../../../src'
+import type { ParserAdapter } from '../utils/types.js'
 
 /**
- * The Rust/WASM engine via the zero-copy MemoryShare bridge: parsing and analysis
- * run in Rust, results are read from a view over WASM linear memory. No JS class
- * allocation / per-node object materialization on the hot path.
+ * The public API of this package, as an application uses it: each call crosses into
+ * the Rust/WASM engine and decodes the answer into JS values. URLs are read with
+ * `mode: 'url'`; `params` reads a route template.
  */
 export function createUrlAstAdapter(): ParserAdapter {
   return {
-    name: 'url-ast (wasm)',
-    parse: (input) => parsePathView(input),
-    params: (input) => analyzeParamsTemplate(input),
-    query: (input) => analyzeSearchTemplate(input),
-    fragment: (input) => analyzeFragment(input),
-    hostname: (input) => analyzeHostname(input),
-    port: (input) => analyzePort(input),
-    protocol: (input) => analyzeProtocol(input),
-    pathname: (input) => analyzePathname(input),
-  };
+    name: 'url-ast',
+    parse: (input) => new Analyze(input, { mode: 'url' }).ast,
+    params: (input) => new Analyze(input).getParams(),
+    query: (input) => new Analyze(input, { mode: 'url' }).getSearchParams(),
+    fragment: (input) => new Analyze(input, { mode: 'url' }).getFragment(),
+    hostname: (input) => new Analyze(input, { mode: 'url' }).getHostname(),
+    port: (input) => new Analyze(input, { mode: 'url' }).getPort(),
+    protocol: (input) => new Analyze(input, { mode: 'url' }).getProtocol(),
+    pathname: (input) => new Analyze(input, { mode: 'url' }).getPathname(),
+  }
 }

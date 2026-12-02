@@ -19,13 +19,15 @@ export type RemoveQueryString<Path extends string> =
     : Path
 
 /**
- * Helper to strip optional prefix '~' and type/default annotations from a segment.
+ * Strips what `getPathname()` strips from one segment: the annotations of a declaration, and the `~` of
+ * an optional one. Static text keeps its dots (`robots.txt`, `v1.0`).
  */
 type SanitizeSegment<S extends string> =
   S extends `:${infer Variable}` ? `:${SanitizeVariable<Variable>}` :
-  S extends `~${infer Rest}` ? SanitizeSegment<Rest> :
-  S extends `${infer Name}.${string}` ? Name :
-  S extends `${infer Name}=${string}` ? Name :
+  S extends `[...${string}]` | `[[...${string}]]` ? S :
+  S extends `[[${infer Variable}]]` ? `[[${SanitizeVariable<Variable>}]]` :
+  S extends `[${infer Variable}]` ? `[${SanitizeVariable<Variable>}]` :
+  S extends `~${infer Rest}` ? Rest :
   S
 
 /**
@@ -33,8 +35,8 @@ type SanitizeSegment<S extends string> =
  */
 type SanitizeVariable<V extends string> =
   V extends `~${infer Rest}` ? SanitizeVariable<Rest> :
-  V extends `${infer Name}.${string}` ? Name :
-  V extends `${infer Name}=${string}` ? Name :
+  V extends `${infer Head}.${string}` ? SanitizeVariable<Head> :
+  V extends `${infer Head}=${string}` ? Head :
   V
 
 /**

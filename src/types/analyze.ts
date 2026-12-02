@@ -2,6 +2,7 @@
 import type { AST } from '../controllers/AST'
 import type { ErrorLog } from '../controllers/Error'
 import type { Node } from '../controllers/Node'
+import type { ParseMode } from './ast'
 
 /**
  * Maps a 'number', 'boolean', 'string' string or '1,2,3' lists to the corresponding type
@@ -12,7 +13,8 @@ export type TypeMap<T extends string> =
   T extends 'boolean'  ? boolean :
   T extends 'array'    ? string[] :
   T extends `enum[${string}]` ? string[] :
-  T extends 'enum'     ? string[] :
+  T extends `enums[${string}]` ? string[] :
+  T extends 'enum' | 'enums' ? string[] :
   T extends `${infer First},${infer _Rest}` ? TypeMap<First>[] :
   string
 
@@ -61,21 +63,24 @@ type IsOptional<S extends string> = S extends `~${string}` ? true : false
  */
 type StripOptional<S extends string> = S extends `~${infer Rest}` ? Rest : S
 
-/**
- * Strips the .type and =default annotations from a key, returning just the name.
- */
-type StripAnnotations<S extends string> =
-  StripOptional<S> extends `${infer Name}.${string}` ? Name :
-  StripOptional<S> extends `${infer Name}=${string}` ? Name :
-  StripOptional<S>
+/** Text of `S` before the first `Delimiter`, or all of it. */
+type Before<S extends string, Delimiter extends string> =
+  S extends `${infer Head}${Delimiter}${string}` ? Head : S
 
 /**
- * Extracts the .type annotation from a segment. Falls back to 'string'.
+ * Name of a declaration: the text before the first `.` or `=`, as the parser reads it.
+ * A default may hold dots (`host=example.com`).
+ */
+type StripAnnotations<S extends string> = Before<Before<StripOptional<S>, '='>, '.'>
+
+/**
+ * Type of a declaration: what follows `name.`, without the default. Falls back to 'string'.
+ * The list of an enum may hold `=`, which does not start a default.
  */
 type ExtractType<S extends string> =
-  StripOptional<S> extends `${string}.${infer T}=${string}` ? T :
-  StripOptional<S> extends `${string}.${infer T}` ? T :
-  'string'
+  StripOptional<S> extends `${StripAnnotations<S>}.${infer Annotation}`
+    ? Annotation extends `enum[${string}` ? 'enum' : Before<Annotation, '='>
+    : 'string'
 
 /**
  * Parameter name inside a catch-all segment `[...slug]`.
@@ -84,37 +89,40 @@ type CatchAllParamName<Inner extends string> =
   Inner extends `...${infer Name}` ? Name : never
 
 /**
- * Parameter key for a dynamic segment `[name]`, `[~name]`, `[name.type]`, etc.
+ * Declaration inside a bracket segment. The optional forms `[[name]]` and
+ * `[[name.type]]` are read as `~name` and `~name.type`. `never` for any other
+ * segment, including a type written outside the brackets (`[id].number`).
  */
-type BracketParamKey<Inner extends string> =
-  Inner extends `...${string}`
-    ? CatchAllParamName<Inner>
-    : StripAnnotations<StripOptional<Inner>>
+type BracketDeclaration<Seg extends string> =
+  Seg extends `[[${infer Inner}]]`
+    ? Inner extends `...${string}` ? Inner : `~${StripOptional<Inner>}`
+    : Seg extends `[${infer Inner}]` ? Inner : never
 
 /**
- * Constructs the params object from ":key.type" and "[param]" / "[~param]" / "[...slug]" segments
+ * Constructs the params object from `:key.type`, `[param]`, `[~param]`, `[[param]]`,
+ * `[...slug]` and `[[...slug]]` segments
  */
 export type ParseParams<S extends string> = {
   [Seg in Split<ExtractPath<S>, '/'>[number] as
     Seg extends `:${infer Rest}` ? StripAnnotations<Rest> :
-    Seg extends `[${infer Inner}]` ? BracketParamKey<Inner> :
-    never
-  ]: Seg extends `:${infer Rest}`
-    ? IsOptional<Rest> extends true ? TypeMap<ExtractType<Rest>> | undefined : TypeMap<ExtractType<Rest>>
-    : Seg extends `[${infer Inner}]`
-      ? Inner extends `...${string}`
-        ? string[]
-        : IsOptional<Inner> extends true
-          ? TypeMap<ExtractType<Inner>> | undefined
-          : TypeMap<ExtractType<Inner>>
-      : never
+    BracketDeclaration<Seg> extends `...${string}` ? CatchAllParamName<BracketDeclaration<Seg>> :
+    StripAnnotations<BracketDeclaration<Seg>>
+  ]: Seg extends `:${infer Rest}` ? ParamValue<Rest> :
+    BracketDeclaration<Seg> extends `...${string}` ? string[] :
+    ParamValue<BracketDeclaration<Seg>>
 }
+
+/** Value type of a declaration such as `id.number` or `~id.number`. */
+type ParamValue<Declaration extends string> =
+  IsOptional<Declaration> extends true
+    ? TypeMap<ExtractType<Declaration>> | undefined
+    : TypeMap<ExtractType<Declaration>>
 
 /**
  * Constructs the searchParams object, accepting "key.type", "key.type=default", or just "key"
  */
 export type ParseSearch<S extends string> = {
-  [Param in Split<ExtractQuery<S>, '&'>[number] as
+  [Param in Split<Split<ExtractQuery<S>, '&'>[number], ';'>[number] as
     StripAnnotations<Param>
   ]: IsOptional<Param> extends true ? TypeMap<ExtractType<Param>> | undefined : TypeMap<ExtractType<Param>>
 }
@@ -157,7 +165,14 @@ export type AnalyzeInstance<
   Parser = undefined,
 > = {
   readonly input: Path
+  /**
+   * How `input` is read: the mode given to the constructor, or `'url'` when there is
+   * a base template, or `'template'`.
+   */
+  readonly mode: ParseMode
+  /** Mistakes found in the input. Parses the input on first access. */
   readonly errors: ErrorLog[]
+  /** Node tree of the input, built on first access. */
   readonly ast: AST<Path>
   base?: Parser
 
@@ -166,7 +181,8 @@ export type AnalyzeInstance<
    * When called on an instance with a base parser, extracts and casts params based on the template.
    *
    * @returns {string[] | Record<string, string | number | boolean | string[] | undefined>} List of parameter names or extracted parameter values.
-   * @throws {Error} If duplicate parameter names are detected or casting fails.
+   * @throws {ErrorLog} With a template, when a value does not fit its type (`E_CAST_*`) or a parameter without `~`
+   * and without a default has no value (`E_MISSING_PARAM`).
    * @example
    * ```ts
    * const analyzer = new Analyze('http://localhost:3000/:a/:b')
@@ -188,6 +204,8 @@ export type AnalyzeInstance<
    * When called on an instance with a base parser, extracts and casts search params based on the template types.
    *
    * @returns {Map<string, string | string[]> | Record<string, string | number | boolean | string[]>} The search parameters map or extracted values.
+   * @throws {ErrorLog} With a template, when a value does not fit its type (`E_CAST_*`) or a parameter without `~`
+   * and without a default is missing (`E_MISSING_PARAM`).
    * @example
    * ```ts
    * const analyzer = new Analyze('?a=1&a=2&b=xyz')
@@ -233,8 +251,8 @@ export type AnalyzeInstance<
       : AnalyzeFragmentResult
 
   /**
-   * Extracts dynamic route parameters by navigating the base AST and finding corresponding
-   * values in the instance AST. Supports `[id]` and `[...slug]` formats.
+   * Path values as text, without casts, or `{}` when the path does not match the template. `getParams()`
+   * does not compare the static segments.
    *
    * @returns {Record<string, string | string[]>} An object mapping parameter names to their extracted values.
    * @example
@@ -247,9 +265,10 @@ export type AnalyzeInstance<
   getStaticProps(): Record<string, string | string[]>
 
   /**
-   * Retrieves the pathname (path + variables) from the parsed template.
+   * Retrieves the pathname. A template loses its type annotations (`/users/:id`);
+   * a concrete URL keeps its path exactly as written.
    *
-   * @returns {string} The pathname (e.g., '/users/:id').
+   * @returns {string} The pathname.
    * @example
    * ```ts
    * const analyzer = new Analyze('http://localhost:3000/users/:userId/profile')
@@ -295,7 +314,8 @@ export type AnalyzeInstance<
   getProtocol(): string | undefined
 
   /**
-   * Sets the base parser on this instance after construction.
+   * Sets the base parser on this instance after construction. From then on the input
+   * is read as a concrete URL, unless the constructor received an explicit `mode`.
    *
    * @param {S} base - The template Analyze instance to use as base.
    * @returns {AnalyzeInstance<Path, S>} This instance with the new parser type.
@@ -330,7 +350,7 @@ export type AnalyzeInstance<
    * Buffer Structure:
    * 1. AST Length (4 bytes, LE): Byte size of the serialized AST.
    * 2. AST Data (variable): Binary AST data (generated by AST.getBuffer()).
-   * 3. Has Base Flag (1 byte): 1 if a base parser exists, 0 otherwise.
+   * 3. Flags (1 byte): 1 if a base parser exists, plus 2 or 4 for an explicit URL or template mode.
    * 4. Base Length (optional, 4 bytes, LE): Byte size of the serialized base parser.
    * 5. Base Data (optional, variable): Recursively serialized base parser data.
    *
@@ -348,13 +368,18 @@ export type AnalyzeChain = Omit<AnalyzeInstance<string, unknown>, 'base'> & {
 }
 
 export type AnalyzeNewOptions<P extends string = string> = {
+  /** Template used to extract and cast the values of `input`. */
   base?: AnalyzeChain
+  /** AST of `input`, when it was already parsed. */
   ast?: AST<P>
+  /** How `input` is read. Default: `'url'` with a base, `'template'` without one. */
+  mode?: ParseMode
 }
 
 export interface AnalyzeConstructor {
   new <const P extends string>(input: P): AnalyzeInstance<P, undefined>
   new <const P extends string, const B extends AnalyzeChain>(input: P, base: B): AnalyzeInstance<P, B>
+  new <const P extends string>(input: P, options: { mode: ParseMode, base?: undefined }): AnalyzeInstance<P, undefined>
   new <const P extends string>(input: P, options: AnalyzeNewOptions<P>): AnalyzeInstance<P, unknown>
 
   /**

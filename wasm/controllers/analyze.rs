@@ -1,46 +1,39 @@
-//! Faithful Rust port of `src/controllers/Analyze.ts`. Operates on the node tree
-//! produced by [`crate::ast::AstParser`] and reproduces the exact extraction,
-//! type-casting, decoding and error semantics of the TypeScript analyzer so the
-//! existing test-suite validates parity.
+//! Extraction over a template or a concrete URL: origin, pathname, parameters, query
+//! and fragment, with type casting.
 //!
-//! Returned JS container shapes (Map vs Record vs array, and thrown error text)
-//! are assembled by the thin TypeScript bridge from the compact binary results
-//! encoded here.
+//! The JS container shapes (Map, Record, array, thrown error text) are assembled by the
+//! TypeScript bridge from the compact binary results encoded in [`crate::bridge`].
 
 use std::cell::OnceCell;
 
-use crate::controllers::ast::AstParser;
-use crate::controllers::error::ErrorLog;
+use crate::controllers::ast::{declared_name, variable_of, AstParser};
+use crate::controllers::error::{push_error, ErrorLog, ParamError};
 use crate::controllers::node::Node;
+use crate::controllers::url::{self, Origin, Utf16Counter};
 use crate::types::node::{
-	content_type_from_annotation, parse_enum_variants_from_annotation, type_annotation_after_dot,
-	ContentTypes, GeneralDelimiters, InternalExpression, Operators, OriginExpression,
-	ParameterDelimiters,
+	parse_enum_variants_from_annotation, type_annotation_after_dot, ContentTypes, InternalExpression, OriginExpression,
+	COLON, LBRACKET, QUERY, SLASH,
 };
 use crate::utils::decode::decode_uri_component_utf8;
+use crate::utils::grammar::is_grammar_token;
 
-const SLASH: u16 = GeneralDelimiters::Slash as u16;
-const HASH: u16 = GeneralDelimiters::Hash as u16;
-const COMMA: u16 = 44;
-const QUERY: u16 = ParameterDelimiters::Query as u16;
-const AMPERSAND: u16 = ParameterDelimiters::Ampersand as u16;
-const EQUALS: u16 = Operators::Default as u16;
-const DOT: u16 = Operators::TypeAnnotation as u16;
-const NOT: u16 = Operators::Not as u16;
-const LBRACKET: u16 = 91;
-
-const VARIABLE: u8 = InternalExpression::Variable as u8;
 const PARAMETER: u8 = InternalExpression::Parameter as u8;
-const TYPE: u8 = InternalExpression::Type as u8;
 const DEFAULT: u8 = InternalExpression::InternalDefault as u8;
 const PATH: u8 = InternalExpression::Path as u8;
 const DYNAMIC: u8 = InternalExpression::Dynamic as u8;
 const DYN_CATCH_ALL: u8 = InternalExpression::DynamicCatchAll as u8;
 const DYN_OPT_CATCH_ALL: u8 = InternalExpression::DynamicOptionalCatchAll as u8;
 const WILDCARD: u8 = InternalExpression::Wildcard as u8;
-const NONE_T: u8 = InternalExpression::None as u8;
-const STRING_T: u8 = ContentTypes::String as u8;
 const ENUM_T: u8 = ContentTypes::Enum as u8;
+
+/// How an input is read. Mirror of `ParseMode` in `src/types/ast.ts`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+	/// A route template: `:id`, `[id.number]`, `?page.number=1`... are declarations.
+	Template,
+	/// A concrete URL: only the URL delimiters have a meaning.
+	Url,
+}
 
 /// A casted runtime value (`string | number | boolean | string[]`).
 pub enum Value {
@@ -50,109 +43,75 @@ pub enum Value {
 	List(Vec<String>),
 }
 
-/// A grouped path segment: the path nodes belonging to one `/`-delimited piece.
-struct PathSegment {
-	nodes: Vec<Node>,
+/// The nodes of one `/`-delimited piece of a template path.
+struct PathSegment<'a> {
+	nodes: Vec<&'a Node>,
 	start: usize,
 	end: usize,
 }
 
-/// Origin components, located by the cheap up-front pass `scan_origin` (scheme →
-/// host → port), as byte ranges into the input. The pass stops at the end of the
-/// authority, so the origin getters never touch the path/query/fragment.
+/// Origin of a template. `needs_ast` is set when only the parser can tell it.
 #[derive(Default)]
-struct Origin {
-	protocol: Option<(usize, usize)>,
-	host: Option<(usize, usize)>,
-	port: Option<(usize, usize)>,
-	/// Byte index where the path begins (after the authority), or `None` when a
-	/// schemeless ambiguous authority forces the AST.
-	path_start: Option<usize>,
-	/// Schemeless + ambiguous authority: host / port / pathname need the AST.
+struct TemplateOrigin {
+	origin: Origin,
 	needs_ast: bool,
 }
 
 /// Byte index of the first `?` (query start) and the first `#` (fragment start).
-/// Found by one forward pass, computed lazily on first access then cached — so a
-/// `getProtocol` never scans for them and a `getFragment` scans for them once.
 #[derive(Default)]
 struct Delims {
 	qpos: Option<usize>,
 	hpos: Option<usize>,
 }
 
-/// Lazily-built full AST (the heavy Node tree + its UTF-16 units). Only
-/// materialized when a structural query (params, query-with-types, instance mode,
-/// or a non-trivial pathname / fragment) actually needs the node tree.
 struct AstData {
 	units: Vec<u16>,
 	nodes: Vec<Node>,
 }
 
+/// Reads the components of one input. Each part is located on first access and
+/// cached, so a call that needs one component never pays for the others. The node
+/// tree is only built for templates: a concrete URL is answered from its text.
 pub struct Analyzer<'a> {
 	input: &'a str,
-	origin: OnceCell<Origin>,
+	mode: Mode,
+	origin: OnceCell<TemplateOrigin>,
 	delims: OnceCell<Delims>,
 	ast: OnceCell<AstData>,
 }
 
-/// Up-front origin pass: scheme → host → port. Cheap (stops at the authority end);
-/// reuses the lexer's grammar table and scheme detector so disambiguation matches
-/// the AST exactly.
-fn scan_origin(input: &str) -> Origin {
-	let b = input.as_bytes();
-	let n = b.len();
-	let mut origin = Origin::default();
-
-	origin.path_start = match scheme_colon(b) {
-		Some(p) => {
-			origin.protocol = Some((0, p));
-			let hstart = p + 3;
-			let mut i = hstart;
-			// Hostname: every grammar token terminates except '.', which is literal.
-			while i < n {
-				let c = b[i];
-				if c != b'.' && is_grammar_b(c) {
-					break;
-				}
-				i += 1;
-			}
-			if i > hstart {
-				origin.host = Some((hstart, i));
-			} else {
-				origin.needs_ast = true;
-			}
-			if i < n && b[i] == b':' {
-				let ps = i + 1;
-				let mut j = ps;
-				// Port: every grammar token terminates ('.' included).
-				while j < n && !is_grammar_b(b[j]) {
-					j += 1;
-				}
-				if j > ps {
-					origin.port = Some((ps, j));
-				} else {
-					origin.needs_ast = true;
-				}
-				i = j;
-			}
-			Some(i)
-		}
-		None => {
-			if b.first() == Some(&b'/') || n == 0 {
-				Some(0) // path-only
-			} else {
-				origin.needs_ast = true; // schemeless authority -> AST resolves it
-				None
-			}
-		}
+/// Cheap origin pass over a template; agrees with the parser on every input it answers.
+fn locate_template_origin(input: &str) -> TemplateOrigin {
+	let bytes = input.as_bytes();
+	let end_of = |from: usize, stop: &dyn Fn(u8) -> bool| {
+		bytes[from..].iter().position(|byte| stop(*byte)).map_or(bytes.len(), |offset| from + offset)
 	};
+	let mut result = TemplateOrigin::default();
+	if matches!(bytes.first(), None | Some(b'/')) {
+		return result;
+	}
 
-	origin
+	let scheme = end_of(0, &|byte| is_grammar_token(byte as u16));
+	if scheme == 0 || !bytes[scheme..].starts_with(b"://") {
+		result.needs_ast = true;
+		return result;
+	}
+	result.origin.protocol = Some((0, scheme));
+
+	let host = scheme + 3;
+	let host_end = end_of(host, &|byte| byte != b'.' && is_grammar_token(byte as u16));
+	result.origin.path_start = host_end;
+	result.needs_ast = host_end == host;
+	result.origin.host = (host_end > host).then_some((host, host_end));
+	if bytes.get(host_end) == Some(&b':') {
+		let port_end = end_of(host_end + 1, &|byte| is_grammar_token(byte as u16));
+		result.origin.port = (port_end > host_end + 1).then_some((host_end + 1, port_end));
+		result.origin.path_start = port_end;
+	}
+	result
 }
 
-/// One forward pass for the first `?` (before any `#`) and the first `#`. Stops at
-/// `#` — everything after it is the fragment.
+/// One forward pass for the first `?` (before any `#`) and the first `#`.
 fn scan_delims(input: &str) -> Delims {
 	let b = input.as_bytes();
 	let mut delims = Delims::default();
@@ -170,24 +129,21 @@ fn scan_delims(input: &str) -> Delims {
 }
 
 impl<'a> Analyzer<'a> {
-	pub fn new(input: &'a str) -> Self {
-		// Nothing is scanned up front: each component (origin, query/fragment
-		// delimiters, full AST) is located on first access and cached, so a call that
-		// reads one field never pays for the others.
-		Analyzer { input, origin: OnceCell::new(), delims: OnceCell::new(), ast: OnceCell::new() }
+	pub fn new(input: &'a str, mode: Mode) -> Self {
+		Analyzer { input, mode, origin: OnceCell::new(), delims: OnceCell::new(), ast: OnceCell::new() }
 	}
 
-	/// Resolves (once) and caches the origin components.
-	fn origin(&self) -> &Origin {
-		self.origin.get_or_init(|| scan_origin(self.input))
+	fn origin(&self) -> &TemplateOrigin {
+		self.origin.get_or_init(|| match self.mode {
+			Mode::Template => locate_template_origin(self.input),
+			Mode::Url => TemplateOrigin { origin: url::locate_origin(self.input), needs_ast: false },
+		})
 	}
 
-	/// Resolves (once) and caches the query/fragment delimiter positions.
 	fn delims(&self) -> &Delims {
 		self.delims.get_or_init(|| scan_delims(self.input))
 	}
 
-	/// Builds (once) and returns the full AST + UTF-16 units, on demand.
 	fn ast(&self) -> &AstData {
 		self.ast.get_or_init(|| {
 			let parsed = AstParser::parse(self.input);
@@ -195,495 +151,264 @@ impl<'a> Analyzer<'a> {
 		})
 	}
 
-	#[inline]
 	fn nodes(&self) -> &[Node] {
 		&self.ast().nodes
 	}
 
-	/// Slice a byte range from the original input (UTF-8) — used by the cached
-	/// part-based getters.
-	#[inline]
-	fn raw(&self, range: (usize, usize)) -> String {
-		self.input[range.0..range.1].to_string()
-	}
-
 	fn slice(&self, start: usize, end: usize) -> String {
-		let units = &self.ast().units;
-		let s = start.min(units.len());
-		let e = end.min(units.len());
-		if s >= e {
-			return String::new();
-		}
-		String::from_utf16_lossy(&units[s..e])
+		String::from_utf16_lossy(&self.ast().units[start..end])
 	}
 
 	fn content(&self, node: &Node) -> String {
 		self.slice(node.start as usize, node.end as usize)
 	}
 
-	fn char_at(&self, index: usize) -> i32 {
-		self.ast().units.get(index).map(|c| *c as i32).unwrap_or(-1)
+	/// Byte range of the path: from the end of the origin to the query or fragment.
+	fn path_range(&self) -> (usize, usize) {
+		let start = self.origin().origin.path_start;
+		let delims = self.delims();
+		(start, delims.qpos.or(delims.hpos).unwrap_or(self.input.len()).max(start))
 	}
 
-	// --- node navigation ---
-
-	/// Pre-order reference walk of the whole tree. Node ids are assigned in
-	/// pre-order (parent before its subtree, siblings left-to-right), so this is
-	/// the same visitation order the old id-indexed `flat_nodes` produced — but
-	/// without cloning every node.
-	fn walk_flat<'b>(nodes: &'b [Node], out: &mut Vec<&'b Node>) {
-		for node in nodes {
-			out.push(node);
-			if !node.children.is_empty() {
-				Self::walk_flat(&node.children, out);
-			}
-		}
-	}
-
-	fn origin_node(&self, expression: OriginExpression) -> Option<&Node> {
-		self.nodes().iter().find(|n| n.expression == expression as u8)
+	/// Byte range of the query, without the `?`.
+	fn query_range(&self) -> Option<(usize, usize)> {
+		let delims = self.delims();
+		delims.qpos.map(|start| (start + 1, delims.hpos.unwrap_or(self.input.len())))
 	}
 
 	fn query_node(&self) -> Option<&Node> {
-		self.nodes().iter().find(|n| n.expression == QUERY as u8)
+		self.nodes().iter().find(|n| n.expression == QUERY)
 	}
 
-	fn fragment_node(&self) -> Option<&Node> {
-		self.nodes().iter().find(|n| n.expression == HASH as u8)
-	}
-
-	fn get_path_nodes(&self) -> Vec<Node> {
-		let mut path_nodes = Vec::new();
+	/// Groups the path nodes of a template by segment.
+	fn template_segments(&self) -> Vec<PathSegment<'_>> {
+		let units = &self.ast().units;
+		let mut segments: Vec<PathSegment<'_>> = Vec::new();
 		for node in self.nodes() {
-			if node.expression == QUERY as u8 || node.expression == HASH as u8 {
-				break;
-			}
-			if node.expression == OriginExpression::Protocol as u8
-				|| node.expression == OriginExpression::Hostname as u8
-				|| node.expression == OriginExpression::Port as u8
-			{
+			if !matches!(node.expression, PATH | DYNAMIC | DYN_CATCH_ALL | DYN_OPT_CATCH_ALL | WILDCARD) {
 				continue;
 			}
-			if node.expression == PATH
-				|| node.expression == DYNAMIC
-				|| node.expression == DYN_CATCH_ALL
-				|| node.expression == DYN_OPT_CATCH_ALL
-				|| node.expression == WILDCARD
-			{
-				path_nodes.push(node.clone());
+			let (start, end) = (node.start as usize, node.end as usize);
+			match segments.last_mut() {
+				Some(last) if !units[last.end..start].contains(&(SLASH as u16)) => {
+					last.nodes.push(node);
+					last.end = end;
+				}
+				_ => segments.push(PathSegment { nodes: vec![node], start, end }),
 			}
 		}
-		path_nodes
-	}
-
-	fn get_path_segments(&self) -> Vec<PathSegment> {
-		let current = self.get_path_nodes();
-		if current.is_empty() {
-			return Vec::new();
-		}
-
-		let mut segments = Vec::new();
-		let mut seg_nodes: Vec<Node> = vec![current[0].clone()];
-
-		for i in 1..current.len() {
-			let prev = &current[i - 1];
-			let node = &current[i];
-			let gap = self.slice(prev.end as usize, node.start as usize);
-			let has_slash = gap.encode_utf16().any(|c| c == SLASH);
-
-			if has_slash {
-				let start = seg_nodes[0].start as usize;
-				let end = seg_nodes[seg_nodes.len() - 1].end as usize;
-				segments.push(PathSegment { nodes: std::mem::take(&mut seg_nodes), start, end });
-				seg_nodes = vec![node.clone()];
-			} else {
-				seg_nodes.push(node.clone());
-			}
-		}
-
-		if !seg_nodes.is_empty() {
-			let start = seg_nodes[0].start as usize;
-			let end = seg_nodes[seg_nodes.len() - 1].end as usize;
-			segments.push(PathSegment { nodes: seg_nodes, start, end });
-		}
-
 		segments
 	}
 
-	fn segment_content(&self, seg: &PathSegment) -> String {
-		self.slice(seg.start, seg.end)
-	}
-
-	fn find_dynamic_in_segment<'b>(&self, seg: &'b PathSegment) -> Option<&'b Node> {
-		seg.nodes
-			.iter()
-			.find(|n| n.expression == DYNAMIC || n.expression == DYN_CATCH_ALL || n.expression == DYN_OPT_CATCH_ALL)
-	}
-
+	/// Name of a declaration node (`id` in `id.number`).
 	fn get_node_name(&self, node: &Node) -> String {
-		if !node.value.is_empty() {
-			return node.value.clone();
-		}
-		let content = self.content(node);
-		let units: Vec<u16> = content.encode_utf16().collect();
-		let mut start = 0usize;
-		if units.first() == Some(&NOT) {
-			start = 1;
-		}
-		for (i, u) in units.iter().enumerate().skip(start) {
-			if *u == DOT || *u == EQUALS {
-				return String::from_utf16_lossy(&units[start..i]);
-			}
-		}
-		String::from_utf16_lossy(&units[start..])
+		declared_name(&self.ast().units, node)
 	}
 
-	// --- origin getters (served from the single-pass `parts`) ---
+	// --- origin ---
+
+	fn origin_part(&self, range: Option<(usize, usize)>, expression: OriginExpression) -> Option<String> {
+		if self.origin().needs_ast {
+			return self.nodes().iter().find(|n| n.expression == expression as u8).map(|n| self.content(n));
+		}
+		range.map(|(start, end)| self.input[start..end].to_string())
+	}
 
 	pub fn get_protocol(&self) -> Option<String> {
-		// A Protocol node exists iff there is a clean `scheme://`, which is exactly
-		// what `scan_url` records — no AST fallback needed.
-		self.origin().protocol.map(|r| self.raw(r))
+		self.origin().origin.protocol.map(|(start, end)| self.input[start..end].to_string())
 	}
 
 	pub fn get_hostname(&self) -> Option<String> {
-		if self.origin().needs_ast {
-			return self.origin_node(OriginExpression::Hostname).map(|n| self.content(n));
-		}
-		self.origin().host.map(|r| self.raw(r))
+		self.origin_part(self.origin().origin.host, OriginExpression::Hostname)
 	}
 
 	pub fn get_port(&self) -> Option<String> {
-		if self.origin().needs_ast {
-			return self.origin_node(OriginExpression::Port).map(|n| self.content(n));
-		}
-		self.origin().port.map(|r| self.raw(r))
+		self.origin_part(self.origin().origin.port, OriginExpression::Port)
 	}
 
 	// --- pathname ---
 
 	pub fn get_pathname(&self) -> String {
-		// Plain (non-template) paths are sliced straight from the cached range; only
-		// dynamic/template paths or a schemeless authority need the AST.
 		if !self.origin().needs_ast {
-			match self.origin().path_start {
-				Some(ps) => {
-					// Path ends at the first '?' (else first '#', else end).
-					let d = self.delims();
-					let end = d.qpos.or(d.hpos).unwrap_or(self.input.len()).max(ps);
-					if let Some(plain) = self.simple_path(ps, end) {
-						return plain;
-					}
-				}
-				None => return "/".to_string(),
+			let (start, end) = self.path_range();
+			let path = &self.input[start..end];
+			if path.is_empty() {
+				return "/".to_string();
+			}
+			if self.mode == Mode::Url || is_plain_path(path) {
+				return path.to_string();
 			}
 		}
 		self.pathname_from_ast()
 	}
 
-	/// Returns a plain path sliced from the cached range, or `None` when the path
-	/// contains template syntax / `//` and must go through the AST. A plain path is
-	/// `/`-separated with only `.` literals and non-grammar chars.
-	fn simple_path(&self, s: usize, e: usize) -> Option<String> {
-		let seg = &self.input[s..e];
-		let sb = seg.as_bytes();
-		if sb.first() != Some(&b'/') {
-			return if sb.is_empty() { Some("/".to_string()) } else { None };
-		}
-		let mut k = 0;
-		while k < sb.len() {
-			let c = sb[k];
-			if c != b'/' && c != b'.' && is_grammar_b(c) {
-				return None;
-			}
-			if c == b'/' && k + 1 < sb.len() && sb[k + 1] == b'/' {
-				return None;
-			}
-			k += 1;
-		}
-		Some(seg.to_string())
-	}
-
 	fn pathname_from_ast(&self) -> String {
-		let segments = self.get_path_segments();
+		let segments = self.template_segments();
 		if segments.is_empty() {
 			return "/".to_string();
 		}
-
-		let mut parts: Vec<String> = Vec::new();
-		for seg in &segments {
-			if let Some(dynamic) = self.find_dynamic_in_segment(seg) {
-				let is_bracket = (dynamic.start as usize) < self.ast().units.len()
-					&& self.char_at(dynamic.start as usize) == LBRACKET as i32;
-				if is_bracket {
-					parts.push(self.slice(dynamic.start as usize, dynamic.end as usize));
-				} else if let Some(var_node) = dynamic.children.iter().find(|n| n.expression == VARIABLE) {
-					let prefix_code = self.char_at(dynamic.start as usize);
-					let prefix = if prefix_code >= 0 {
-						String::from_utf16_lossy(&[prefix_code as u16])
-					} else {
-						String::new()
-					};
-					parts.push(format!("{}{}", prefix, self.get_node_name(var_node)));
-				} else {
-					parts.push(self.slice(seg.start, seg.end));
+		let mut path = String::new();
+		for segment in &segments {
+			path.push('/');
+			match find_dynamic(segment) {
+				Some(dynamic) if self.ast().units[dynamic.start as usize] == COLON as u16 => {
+					path.push(':');
+					if let Some(variable) = variable_of(dynamic) {
+						path.push_str(&self.get_node_name(variable));
+					}
 				}
-			} else {
-				parts.push(self.slice(seg.start, seg.end));
+				Some(dynamic) => {
+					let (open, close) = match (dynamic.expression, self.ast().units[dynamic.start as usize + 1] == LBRACKET as u16) {
+						(DYNAMIC, false) => ("[", "]"),
+						(DYNAMIC, true) => ("[[", "]]"),
+						(_, false) => ("[...", "]"),
+						(_, true) => ("[[...", "]]"),
+					};
+					path.push_str(open);
+					if let Some(variable) = variable_of(dynamic) {
+						path.push_str(&self.get_node_name(variable));
+					}
+					path.push_str(close);
+				}
+				None => path.push_str(&self.slice(segment.start, segment.end)),
 			}
 		}
-
-		format!("/{}", parts.join("/"))
+		path
 	}
 
 	// --- params (template: names only) ---
 
-	pub fn get_params_template(&self) -> (Vec<String>, Vec<ErrorLog>) {
+	/// Declared names, without repetition. The parser reports the names left out here.
+	pub fn get_params_template(&self) -> Vec<String> {
 		let mut params: Vec<String> = Vec::new();
-		let mut errors: Vec<ErrorLog> = Vec::new();
-
-		let mut flat: Vec<&Node> = Vec::new();
-		Self::walk_flat(self.nodes(), &mut flat);
-
-		for node in flat {
-			if node.expression != VARIABLE {
-				continue;
-			}
-			let name = self.get_node_name(node);
-			match decode_uri_component_utf8(&name) {
-				None => errors.push(ErrorLog {
-					code: "E_DECODE_URI",
-					message: "Failed to decode URI component for a variable.".into(),
-					start: node.start,
-					end: node.end,
-				}),
-				Some(variable) => {
-					if params.iter().any(|p| *p == variable) {
-						errors.push(ErrorLog {
-							code: "E_DUPLICATE_PARAM",
-							message: format!("Duplicate parameter name found: \"{}\".", variable),
-							start: node.start,
-							end: node.end,
-						});
-					}
-					if !params.iter().any(|p| *p == variable) {
-						params.push(variable);
-					}
-				}
+		if self.mode == Mode::Url {
+			return params;
+		}
+		for node in self.nodes().iter().filter_map(variable_of) {
+			match decode_uri_component_utf8(&self.get_node_name(node)) {
+				Some(name) if !params.contains(&name) => params.push(name),
+				_ => {}
 			}
 		}
-
-		(params, errors)
+		params
 	}
 
-	// --- fragment (no base) ---
-
-	fn read_fragment_body(&self, hash_node: &Node) -> Option<String> {
-		if hash_node.children.is_empty() {
-			return None;
-		}
-		let start = hash_node.children[0].start as usize;
-		let end = hash_node.children[hash_node.children.len() - 1].end as usize;
-		decode_uri_component_utf8(&self.slice(start, end))
-	}
+	// --- fragment ---
 
 	pub fn get_fragment(&self) -> Option<String> {
-		// Fragment payload is everything after the first '#'. A payload with no grammar
-		// token is decoded directly; otherwise the AST may split it into children, so
-		// defer to the exact node-based reader.
-		let s = self.delims().hpos? + 1;
-		let e = self.input.len();
-		if s >= e {
+		let payload = &self.input[self.delims().hpos? + 1..];
+		if payload.is_empty() {
 			return None;
-		}
-		let payload = &self.input[s..e];
-		if payload.as_bytes().iter().any(|&c| is_grammar_b(c)) {
-			let hash_node = self.fragment_node()?;
-			if hash_node.children.is_empty() {
-				return None;
-			}
-			return self.read_fragment_body(hash_node);
 		}
 		decode_uri_component_utf8(payload)
 	}
 
-	// --- query pair extraction ---
+	// --- query without a base template ---
 
-	fn extract_query_pairs(&self) -> Vec<QueryPair> {
+	/// Pairs of a template query that holds an enum list, an escape or a `;` separator.
+	fn declared_pairs(&self) -> Vec<(String, String, u32, u32)> {
 		let mut pairs = Vec::new();
-		let query_node = match self.query_node() {
-			Some(n) if !n.children.is_empty() => n,
-			_ => return pairs,
-		};
-
-		let body = &query_node.children;
-		let mut i = 0usize;
-		while i < body.len() {
-			let node = &body[i];
-			if node.expression == PARAMETER {
-				let key = self.get_node_name(node);
-				let key_start = node.start;
-				let mut val_end = node.end;
-
-				let mut j = i + 1;
-				if j < body.len() && (body[j].expression == TYPE || body[j].expression == DEFAULT) {
-					let val_start = body[j].start;
-					while j < body.len() && body[j].expression != PARAMETER {
-						val_end = body[j].end;
-						j += 1;
-					}
-					let val = self.slice(val_start as usize, val_end as usize);
-					pairs.push(QueryPair { key, val, key_start, val_end });
-				} else {
-					pairs.push(QueryPair { key, val: String::new(), key_start, val_end });
-				}
-				i = j;
-			} else {
-				i += 1;
+		let Some(query) = self.query_node() else { return pairs };
+		let mut children = query.children.iter().peekable();
+		while let Some(node) = children.next() {
+			if node.expression != PARAMETER {
+				continue;
 			}
+			let mut value = None;
+			while let Some(next) = children.next_if(|next| next.expression != PARAMETER) {
+				value = Some((value.map_or(next.start, |(start, _)| start), next.end));
+			}
+			let (text, end) = match value {
+				Some((start, end)) => (self.slice(start as usize, end as usize), end),
+				None => (String::new(), node.end),
+			};
+			pairs.push((self.get_node_name(node), text, node.start, end));
 		}
 		pairs
 	}
 
-	/// Template-mode query extraction straight from the cached query range. Template
-	/// values are raw strings (no casting), so a clean query string is just split on
-	/// `&` then the first `=`. Returns `None` to defer to the AST whenever the section
-	/// holds a char with non-trivial semantics: `%` (percent-decode + `E_DECODE_URI`),
-	/// `;` (alternate separator), nested `?`, or `[` (enum bracket syntax / its error).
-	fn simple_query(&self) -> Option<(Vec<(String, Value)>, Vec<ErrorLog>)> {
-		let d = self.delims();
-		let q = match d.qpos {
-			Some(q) => q,
-			None => return Some((Vec::new(), Vec::new())),
-		};
-		// Query spans from just after '?' to the fragment '#' (else end of input).
-		let section = &self.input[q + 1..d.hpos.unwrap_or(self.input.len())];
-		if section.bytes().any(|c| c == b'%' || c == b';' || c == b'?' || c == b'[') {
-			return None;
-		}
-		let mut map: Vec<(String, Value)> = Vec::new();
-		for seg in section.split('&') {
-			if seg.is_empty() {
-				continue;
+	/// Decoded pairs in input order. A repeated key is repeated here; the bridge groups it.
+	pub fn get_search_pairs(&self) -> (Vec<(String, String)>, Vec<ErrorLog>) {
+		let mut search = DecodedPairs::default();
+		let Some((start, end)) = self.query_range() else { return (search.pairs, search.errors) };
+		if self.mode == Mode::Template && self.input[start..end].contains(['%', ';', '[']) {
+			for (key, value, start, end) in self.declared_pairs() {
+				search.push(&key, &value, || (start, end));
 			}
-			match seg.as_bytes().iter().position(|&c| c == b'=') {
-				Some(0) => return None, // empty key: AST emits no param — defer
-				Some(eq) => append_param(&mut map, seg[..eq].to_string(), seg[eq + 1..].to_string()),
-				None => append_param(&mut map, seg.to_string(), String::new()),
+		} else {
+			let mut counter = Utf16Counter::new(self.input);
+			for pair in url::query_pairs(self.input, start, end) {
+				search.push(pair.key, pair.value, || (counter.unit(pair.start), counter.unit(pair.end)));
 			}
 		}
-		Some((map, Vec::new()))
-	}
-
-	pub fn get_search_params_template(&self) -> (Vec<(String, Value)>, Vec<ErrorLog>) {
-		if let Some(fast) = self.simple_query() {
-			return fast;
-		}
-
-		let mut map: Vec<(String, Value)> = Vec::new();
-		let mut errors: Vec<ErrorLog> = Vec::new();
-		let pairs = self.extract_query_pairs();
-
-		for pair in pairs {
-			let decoded_key = match decode_uri_component_utf8(&pair.key) {
-				Some(k) => k,
-				None => {
-					errors.push(ErrorLog {
-						code: "E_DECODE_URI",
-						message: "Failed to decode URI component for a search parameter.".into(),
-						start: pair.key_start,
-						end: pair.val_end,
-					});
-					continue;
-				}
-			};
-			let decoded_val = match decode_uri_component_utf8(&pair.val) {
-				Some(v) => v,
-				None => {
-					errors.push(ErrorLog {
-						code: "E_DECODE_URI",
-						message: "Failed to decode URI component for a search parameter value.".into(),
-						start: pair.key_start,
-						end: pair.val_end,
-					});
-					continue;
-				}
-			};
-			append_param(&mut map, decoded_key, decoded_val);
-		}
-
-		(map, errors)
+		(search.pairs, search.errors)
 	}
 }
 
-struct QueryPair {
-	key: String,
-	val: String,
-	key_start: u32,
-	val_end: u32,
+#[derive(Default)]
+struct DecodedPairs {
+	pairs: Vec<(String, String)>,
+	errors: Vec<ErrorLog>,
 }
 
-/// A template query-parameter definition: its name, cast target type, optional
-/// enum variants, and an optional `=default` literal applied when the instance
-/// omits the key.
+impl DecodedPairs {
+	/// Decodes one pair. `locate` gives its UTF-16 range and only runs to place an error.
+	fn push(&mut self, key: &str, value: &str, locate: impl FnOnce() -> (u32, u32)) {
+		let (key, value) = (decode_uri_component_utf8(key), decode_uri_component_utf8(value));
+		let part = if key.is_none() { "parameter" } else { "parameter value" };
+		if let (Some(key), Some(value)) = (key, value) {
+			self.pairs.push((key, value));
+			return;
+		}
+		let (start, end) = locate();
+		push_error(&mut self.errors, ErrorLog {
+			code: "E_DECODE_URI",
+			message: format!("Failed to decode URI component for a search {part}."),
+			start,
+			end,
+		});
+	}
+}
+
+/// `true` for a path made only of `/`, `.` and ordinary characters, with no empty segment.
+fn is_plain_path(path: &str) -> bool {
+	!path.contains("//")
+		&& path.starts_with('/')
+		&& path.bytes().all(|byte| matches!(byte, b'/' | b'.') || !is_grammar_token(byte as u16))
+}
+
+fn find_dynamic<'b>(segment: &PathSegment<'b>) -> Option<&'b Node> {
+	segment.nodes.iter().copied().find(|n| matches!(n.expression, DYNAMIC | DYN_CATCH_ALL | DYN_OPT_CATCH_ALL))
+}
+
+/// A query declaration of a template.
 struct QueryDef {
 	key: String,
 	type_code: u8,
 	enum_variants: Option<Vec<String>>,
+	/// Declared with `~`: the URL may omit the key.
+	optional: bool,
+	/// Index of its value in the result.
+	position: Option<usize>,
+	/// `=default` literal, applied when the URL omits the key.
 	default: Option<String>,
 }
 
-/// `appendParam`: string on first set, `string[]` when a key repeats.
-fn append_param(map: &mut Vec<(String, Value)>, key: String, content: String) {
-	if let Some(entry) = map.iter_mut().find(|(k, _)| *k == key) {
-		match &mut entry.1 {
-			Value::Str(prev) => {
-				let prev = std::mem::take(prev);
-				entry.1 = Value::List(vec![prev, content]);
-			}
-			Value::List(list) => list.push(content),
-			_ => entry.1 = Value::Str(content),
-		}
-	} else {
-		map.push((key, Value::Str(content)));
-	}
-}
-
-// === casting (port of Analyze.castValue) ===
-
-/// `splitByChar`: split keeping a trailing empty segment, UTF-16 aware on ASCII delims.
-fn split_by_char(input: &str, delimiter: u16) -> Vec<String> {
-	let units: Vec<u16> = input.encode_utf16().collect();
-	let mut result = Vec::new();
-	let mut start = 0usize;
-	for (i, u) in units.iter().enumerate() {
-		if *u == delimiter {
-			result.push(String::from_utf16_lossy(&units[start..i]));
-			start = i + 1;
-		}
-	}
-	result.push(String::from_utf16_lossy(&units[start..]));
-	result
-}
-
-fn to_lower(input: &str) -> String {
-	input
-		.chars()
-		.map(|c| if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { c })
-		.collect()
+fn split_commas(input: &str) -> Vec<String> {
+	input.split(',').map(str::to_string).collect()
 }
 
 /// Casts `raw` according to `type`, returning the value or an `ErrorLog` for the
 /// caller to throw (matching `castValue` which throws on failure).
-fn cast_value(
+pub fn cast_value(
 	raw: &str,
 	type_code: u8,
 	start: u32,
 	end: u32,
-	enum_variants: &Option<Vec<String>>,
+	enum_variants: Option<&[String]>,
 ) -> Result<Value, ErrorLog> {
 	if type_code == ContentTypes::Boolean as u8 {
-		let lower = to_lower(raw);
+		let lower = raw.to_ascii_lowercase();
 		if lower == "true" || lower == "1" {
 			return Ok(Value::Bool(true));
 		}
@@ -705,7 +430,7 @@ fn cast_value(
 		let trimmed = raw.trim();
 		let parsed = if raw.is_empty() { None } else { trimmed.parse::<f64>().ok() };
 		match parsed {
-			Some(n) if !n.is_nan() => return Ok(Value::Num(n)),
+			Some(n) if n.is_finite() => return Ok(Value::Num(n)),
 			_ => {
 				return Err(ErrorLog {
 					code: "E_CAST_NUMBER",
@@ -718,16 +443,16 @@ fn cast_value(
 	}
 
 	if type_code == ContentTypes::Array as u8 {
-		return Ok(Value::List(split_by_char(raw, COMMA)));
+		return Ok(Value::List(split_commas(raw)));
 	}
 
 	if type_code == ENUM_T {
 		let variants = match enum_variants {
-			None => return Ok(Value::List(split_by_char(raw, COMMA))),
+			None => return Ok(Value::List(split_commas(raw))),
 			Some(v) => v,
 		};
 
-		let parts: Vec<String> = split_by_char(raw, COMMA).iter().map(|s| s.trim().to_string()).collect();
+		let parts: Vec<String> = raw.split(',').map(|s| s.trim().to_string()).collect();
 
 		if variants.is_empty() {
 			if parts.iter().any(|p| !p.is_empty()) {
@@ -768,416 +493,208 @@ fn cast_value(
 	Ok(Value::Str(raw.to_string()))
 }
 
-// === instance-mode analysis (base template + concrete input) ===
 
-impl<'a> Analyzer<'a> {
-	fn resolve_type(&self, var_node: &Node, parent_node: &Node) -> u8 {
-		if var_node.node_type != NONE_T && var_node.node_type != STRING_T {
-			return var_node.node_type;
-		}
-		if parent_node.node_type != NONE_T && parent_node.node_type != STRING_T {
-			return parent_node.node_type;
-		}
-		for sibling in &parent_node.children {
-			if sibling.expression == TYPE {
-				let content = if !sibling.value.is_empty() { sibling.value.clone() } else { self.content(sibling) };
-				if let Some(mapped) = content_type_from_annotation(&content) {
-					return mapped;
-				}
-			}
-		}
-		STRING_T
-	}
+/// Result of an extraction that may fail on a cast.
+pub type InstanceResult = Result<Vec<(String, Value)>, ParamError>;
 
-	fn enum_variants_from_template_node(&self, node: &Node) -> Option<Vec<String>> {
-		let after = type_annotation_after_dot(&self.content(node))?;
-		parse_enum_variants_from_annotation(&after)
-	}
-
-	fn resolve_type_info(&self, var_node: &Node, parent_node: &Node) -> (u8, Option<Vec<String>>) {
-		let type_code = self.resolve_type(var_node, parent_node);
-		if type_code != ENUM_T {
-			return (type_code, None);
-		}
-		(type_code, self.enum_variants_from_template_node(var_node))
-	}
-
-	fn build_query_definitions(&self) -> Vec<QueryDef> {
-		let mut map: Vec<QueryDef> = Vec::new();
-		let query_node = match self.query_node() {
-			Some(n) if !n.children.is_empty() => n,
-			_ => return map,
+impl Analyzer<'_> {
+	/// Type and allowed values declared by a `Variable` or `Parameter` node.
+	fn declared_type(&self, node: &Node) -> (u8, Option<Vec<String>>) {
+		let variants = if node.node_type == ENUM_T {
+			type_annotation_after_dot(&self.content(node)).and_then(|text| parse_enum_variants_from_annotation(&text))
+		} else {
+			None
 		};
-
-		for (idx, node) in query_node.children.iter().enumerate() {
-			if node.expression != PARAMETER {
-				continue;
-			}
-			let param_name = self.get_node_name(node);
-			let mut type_code = STRING_T;
-
-			if node.node_type != NONE_T && node.node_type != STRING_T {
-				type_code = node.node_type;
-			} else if let Some(type_node) =
-				query_node.children.iter().enumerate().find(|(j, n)| *j > idx && n.expression == TYPE).map(|(_, n)| n)
-			{
-				let type_content = if !type_node.value.is_empty() { type_node.value.clone() } else { self.content(type_node) };
-				if let Some(mapped) = content_type_from_annotation(&type_content) {
-					type_code = mapped;
-				}
-			}
-
-			let mut enum_variants: Option<Vec<String>> = None;
-			if type_code == ENUM_T {
-				enum_variants = self.enum_variants_from_template_node(node);
-				if enum_variants.is_none() {
-					if let Some(type_node) = query_node
-						.children
-						.iter()
-						.enumerate()
-						.find(|(j, n)| *j > idx && n.expression == TYPE)
-						.map(|(_, n)| n)
-					{
-						let type_content =
-							if !type_node.value.is_empty() { type_node.value.clone() } else { self.content(type_node) };
-						enum_variants = parse_enum_variants_from_annotation(&type_content);
-					}
-				}
-			}
-
-			// Capture a `=default` literal declared for this param (a separate
-			// `InternalDefault` node that sits between this PARAMETER and the next).
-			let mut default_value: Option<String> = None;
-			for sibling in query_node.children.iter().skip(idx + 1) {
-				if sibling.expression == PARAMETER {
-					break;
-				}
-				if sibling.expression == DEFAULT {
-					default_value = Some(self.default_literal(sibling));
-					break;
-				}
-			}
-
-			map.push(QueryDef { key: param_name, type_code, enum_variants, default: default_value });
-		}
-
-		map
+		(node.node_type, variants)
 	}
 
-	/// Reads a `=default` literal from an `InternalDefault` node, tolerating a
-	/// leading `=` in case the node span includes the operator.
-	fn default_literal(&self, node: &Node) -> String {
-		let raw = if !node.value.is_empty() { node.value.clone() } else { self.content(node) };
-		raw.strip_prefix('=').map(|s| s.to_string()).unwrap_or(raw)
-	}
-
-	/// Finds a `=default` literal declared inside a dynamic path segment
-	/// (e.g. `:id.number=42`), searching the segment's node subtree.
-	fn default_in_subtree(&self, nodes: &[Node]) -> Option<String> {
-		for node in nodes {
-			if node.expression == DEFAULT {
-				return Some(self.default_literal(node));
-			}
-			if let Some(found) = self.default_in_subtree(&node.children) {
-				return Some(found);
+	fn query_definitions(&self) -> Vec<QueryDef> {
+		let mut definitions: Vec<QueryDef> = Vec::new();
+		let Some(query) = self.query_node() else { return definitions };
+		for node in &query.children {
+			if node.expression == PARAMETER {
+				let (type_code, enum_variants) = self.declared_type(node);
+				definitions.push(QueryDef {
+					key: self.get_node_name(node),
+					type_code,
+					enum_variants,
+					optional: node.optional,
+					position: None,
+					default: None,
+				});
+			} else if let (DEFAULT, Some(last)) = (node.expression, definitions.last_mut()) {
+				last.default = Some(self.content(node));
 			}
 		}
-		None
+		definitions
 	}
 
-	/// Raw query-string pair extraction over a concrete instance input.
-	fn extract_query_pairs_raw(input: &str) -> Vec<QueryPair> {
-		let units: Vec<u16> = input.encode_utf16().collect();
-		let mut pairs = Vec::new();
-
-		let q_pos = match units.iter().position(|c| *c == QUERY) {
-			Some(p) => p,
-			None => return pairs,
-		};
-		let hash_pos = units[q_pos + 1..]
-			.iter()
-			.position(|c| *c == HASH)
-			.map(|p| p + q_pos + 1)
-			.unwrap_or(units.len());
-
-		let query_offset = q_pos + 1;
-		let query_section = String::from_utf16_lossy(&units[query_offset..hash_pos]);
-		let segments = split_by_char(&query_section, AMPERSAND);
-
-		let mut offset = 0usize;
-		for seg in &segments {
-			let abs_start = query_offset + offset;
-			let seg_units: Vec<u16> = seg.encode_utf16().collect();
-
-			let eq_idx = seg_units.iter().position(|c| *c == EQUALS);
-			match eq_idx {
-				Some(i) => {
-					let key = String::from_utf16_lossy(&seg_units[..i]);
-					let val = String::from_utf16_lossy(&seg_units[i + 1..]);
-					let decoded_key = decode_uri_component_utf8(&key).unwrap_or(key);
-					let decoded_val = decode_uri_component_utf8(&val).unwrap_or(val);
-					pairs.push(QueryPair {
-						key: decoded_key,
-						val: decoded_val,
-						key_start: abs_start as u32,
-						val_end: (abs_start + seg_units.len()) as u32,
-					});
-				}
-				None => {
-					let decoded_key = decode_uri_component_utf8(seg).unwrap_or_else(|| seg.clone());
-					pairs.push(QueryPair {
-						key: decoded_key,
-						val: String::new(),
-						key_start: abs_start as u32,
-						val_end: (abs_start + seg_units.len()) as u32,
-					});
-				}
-			}
-
-			offset += seg_units.len() + 1;
-		}
-
-		pairs
+	/// Path segments of a concrete URL, by position.
+	fn url_segments(&self) -> Vec<(usize, usize)> {
+		let (start, end) = self.path_range();
+		url::positional_segments(self.input, start, end)
 	}
-}
 
-// === shared lexer primitives (used by `scan_url` and the cast/query helpers) ===
-
-/// ASCII grammar tokens — mirror of `GRAMMAR_TOKENS + ASTERISK` in `ast.rs`.
-/// (`? & ; : [ ] / # , * . = ~`). All < 128, so byte scanning is unambiguous:
-/// UTF-8 continuation bytes (>= 0x80) never collide with an ASCII delimiter.
-const fn build_grammar_lut() -> [bool; 128] {
-	let mut lut = [false; 128];
-	let toks = [63u8, 38, 59, 58, 91, 93, 47, 35, 44, 42, 46, 61, 126];
-	let mut i = 0;
-	while i < toks.len() {
-		lut[toks[i] as usize] = true;
-		i += 1;
+	/// The URL has no value for a declared parameter that needs one.
+	fn missing(&self, param: String) -> ParamError {
+		let end = self.input.encode_utf16().count() as u32;
+		let message = format!("Missing value for the parameter \"{param}\". Declare it as '~{param}' to make it optional.");
+		ParamError { error: ErrorLog { code: "E_MISSING_PARAM", message, start: end, end }, param }
 	}
-	lut
-}
-static GRAMMAR_LUT: [bool; 128] = build_grammar_lut();
 
-#[inline]
-fn is_grammar_b(c: u8) -> bool {
-	c < 128 && GRAMMAR_LUT[c as usize]
-}
-
-/// Byte index of the `:` in a clean leading `scheme://`, or `None`.
-/// Matches the AST: a Protocol node is created only when the first grammar token
-/// in the input is a `:` immediately followed by `//`, after a non-empty run.
-#[inline]
-fn scheme_colon(b: &[u8]) -> Option<usize> {
-	let mut i = 0;
-	while i < b.len() {
-		let c = b[i];
-		if is_grammar_b(c) {
-			if c == b':' && i > 0 && i + 2 < b.len() && b[i + 1] == b'/' && b[i + 2] == b'/' {
-				return Some(i);
-			}
-			return None;
-		}
-		i += 1;
+	fn decoded(&self, (start, end): (usize, usize)) -> String {
+		let raw = &self.input[start..end];
+		decode_uri_component_utf8(raw).unwrap_or_else(|| raw.to_string())
 	}
-	None
-}
 
+	/// Casts the value of `param`, placing the error on its UTF-16 range in this URL.
+	fn cast(
+		&self,
+		param: &str,
+		value: &str,
+		(start, end): (usize, usize),
+		type_code: u8,
+		variants: Option<&[String]>,
+	) -> Result<Value, ParamError> {
+		cast_value(value, type_code, 0, 0, variants).map_err(|error| ParamError {
+			error: ErrorLog { start: url::utf16_offset(self.input, start), end: url::utf16_offset(self.input, end), ..error },
+			param: param.to_string(),
+		})
+	}
 
-/// Result of an instance-mode extraction that may throw.
-pub enum InstanceResult {
-	Ok(Vec<(String, Value)>),
-	Throw(ErrorLog),
-}
+	/// Position after the segments taken by a catch-all at `index`: all but the static ones declared after it.
+	fn catch_all_end(segments: &[(usize, usize)], index: usize, following: &[PathSegment<'_>]) -> usize {
+		let reserved = following.iter().filter(|segment| find_dynamic(segment).is_none()).count();
+		segments.len().saturating_sub(reserved).max(index)
+	}
 
-impl<'a> Analyzer<'a> {
+	/// Values of a catch-all. Empty segments hold no value.
+	fn catch_all_values(&self, segments: &[(usize, usize)], index: usize, end: usize) -> Vec<String> {
+		let taken = segments.get(index..end).unwrap_or_default();
+		taken.iter().filter(|(start, end)| end > start).map(|segment| self.decoded(*segment)).collect()
+	}
+
+	/// Path params of the URL `inst` as declared by the template `base`.
 	pub fn get_params_instance(base: &Analyzer<'_>, inst: &Analyzer<'_>) -> InstanceResult {
 		let mut params: Vec<(String, Value)> = Vec::new();
-		let base_segs = base.get_path_segments();
-		let inst_segs = inst.get_path_segments();
+		let declared = base.template_segments();
+		let segments = inst.url_segments();
 
-		let mut inst_idx = 0usize;
-		for base_idx in 0..base_segs.len() {
-			let base_seg = &base_segs[base_idx];
-			let dynamic = base.find_dynamic_in_segment(base_seg);
-
-			if let Some(dynamic) = dynamic {
-				let is_catch_all =
-					dynamic.expression == DYN_CATCH_ALL || dynamic.expression == DYN_OPT_CATCH_ALL;
-				let var_node = match dynamic.children.iter().find(|n| n.expression == VARIABLE) {
-					Some(v) => v,
-					None => {
-						inst_idx += 1;
-						continue;
-					}
-				};
-				let key = base.get_node_name(var_node);
-				let (type_code, enum_variants) = base.resolve_type_info(var_node, dynamic);
-
-				if is_catch_all {
-					let static_after = base_segs[base_idx + 1..]
-						.iter()
-						.filter(|s| base.find_dynamic_in_segment(s).is_none())
-						.count();
-					let end_slice =
-						if static_after > 0 { inst_segs.len().saturating_sub(static_after) } else { inst_segs.len() };
-					let catch_all_segs = &inst_segs[inst_idx.min(end_slice)..end_slice.max(inst_idx)];
-					let list: Vec<String> = catch_all_segs
-						.iter()
-						.map(|seg| {
-							let raw = inst.segment_content(seg);
-							decode_uri_component_utf8(&raw).unwrap_or(raw)
-						})
-						.collect();
-					inst_idx += catch_all_segs.len();
-					params.push((key, Value::List(list)));
-				} else if let Some(inst_seg) = inst_segs.get(inst_idx) {
-					let raw_content = inst.segment_content(inst_seg);
-					let raw = decode_uri_component_utf8(&raw_content).unwrap_or(raw_content);
-					match cast_value(&raw, type_code, inst_seg.start as u32, inst_seg.end as u32, &enum_variants) {
-						Ok(value) => params.push((key, value)),
-						Err(error) => return InstanceResult::Throw(error),
-					}
-					inst_idx += 1;
-				} else {
-					// Instance omitted this dynamic segment: fall back to a
-					// `=default` literal (e.g. `:id.number=42`) when declared.
-					if let Some(default_raw) = base.default_in_subtree(&dynamic.children) {
-						match cast_value(&default_raw, type_code, 0, 0, &enum_variants) {
-							Ok(value) => params.push((key, value)),
-							Err(error) => return InstanceResult::Throw(error),
-						}
-					}
-					inst_idx += 1;
-				}
-			} else {
-				inst_idx += 1;
-			}
-		}
-
-		InstanceResult::Ok(params)
-	}
-
-	pub fn get_search_params_instance(base: &Analyzer<'_>, inst_input: &str) -> InstanceResult {
-		let mut params: Vec<(String, Value)> = Vec::new();
-		let definitions = base.build_query_definitions();
-		let instance_pairs = Analyzer::extract_query_pairs_raw(inst_input);
-
-		for pair in instance_pairs {
-			let def = match definitions.iter().find(|d| d.key == pair.key) {
-				Some(d) => d,
-				None => continue,
+		let mut index = 0usize;
+		for (position, segment) in declared.iter().enumerate() {
+			let Some((dynamic, variable)) = find_dynamic(segment).and_then(|node| Some((node, variable_of(node)?))) else {
+				index += 1;
+				continue;
 			};
-			match cast_value(&pair.val, def.type_code, pair.key_start, pair.val_end, &def.enum_variants) {
-				Ok(value) => params.push((pair.key.clone(), value)),
-				Err(error) => return InstanceResult::Throw(error),
-			}
-		}
+			let key = base.get_node_name(variable);
 
-		// Apply `=default` literals for keys the instance omitted entirely.
-		for def in &definitions {
-			let default_raw = match &def.default {
-				Some(d) => d,
-				None => continue,
-			};
-			if params.iter().any(|(k, _)| *k == def.key) {
+			if dynamic.expression != DYNAMIC {
+				let end = Self::catch_all_end(&segments, index, &declared[position + 1..]);
+				params.push((key, Value::List(inst.catch_all_values(&segments, index, end))));
+				index = end;
 				continue;
 			}
-			match cast_value(default_raw, def.type_code, 0, 0, &def.enum_variants) {
-				Ok(value) => params.push((def.key.clone(), value)),
-				Err(error) => return InstanceResult::Throw(error),
+
+			let (type_code, variants) = base.declared_type(variable);
+			// An empty segment (`//`) keeps its position and holds no value.
+			let range = segments.get(index).copied().filter(|(start, end)| end > start);
+			let default = dynamic.children.iter().find(|child| child.expression == DEFAULT);
+			if let Some(range) = range {
+				let value = inst.cast(&key, &inst.decoded(range), range, type_code, variants.as_deref())?;
+				params.push((key, value));
+			} else if let Some(default) = default {
+				let value = inst.cast(&key, &base.content(default), (0, 0), type_code, variants.as_deref())?;
+				params.push((key, value));
+			} else if !dynamic.optional {
+				return Err(inst.missing(key));
+			}
+			index += 1;
+		}
+
+		Ok(params)
+	}
+
+	/// Query params of the URL `inst` as declared by the template `base`. A repeated key adds its
+	/// values to a list; for the other types the last one wins.
+	pub fn get_search_params_instance(base: &Analyzer<'_>, inst: &Analyzer<'_>) -> InstanceResult {
+		let mut params: Vec<(String, Value)> = Vec::new();
+		let mut definitions = base.query_definitions();
+
+		if let Some((start, end)) = inst.query_range() {
+			for pair in url::query_pairs(inst.input, start, end) {
+				let key = decode_uri_component_utf8(pair.key).unwrap_or_else(|| pair.key.to_string());
+				let Some(definition) = definitions.iter_mut().find(|definition| definition.key == key) else { continue };
+				let value = decode_uri_component_utf8(pair.value).unwrap_or_else(|| pair.value.to_string());
+				let variants = definition.enum_variants.as_deref();
+				let value = inst.cast(&key, &value, (pair.start, pair.end), definition.type_code, variants)?;
+				let Some(position) = definition.position else {
+					definition.position = Some(params.len());
+					params.push((key, value));
+					continue;
+				};
+				match (&mut params[position].1, value) {
+					(Value::List(list), Value::List(more)) => list.extend(more),
+					(previous, value) => *previous = value,
+				}
 			}
 		}
 
-		InstanceResult::Ok(params)
+		for definition in definitions {
+			if definition.position.is_some() || params.iter().any(|(key, _)| *key == definition.key) {
+				continue;
+			}
+			let Some(default) = definition.default else {
+				if definition.optional {
+					continue;
+				}
+				return Err(inst.missing(definition.key));
+			};
+			let variants = definition.enum_variants.as_deref();
+			let value = inst.cast(&definition.key, &default, (0, 0), definition.type_code, variants)?;
+			params.push((definition.key, value));
+		}
+
+		Ok(params)
 	}
 
+	/// Uncasted path params, or nothing when the URL does not match the template.
 	pub fn get_static_props(base: &Analyzer<'_>, inst: &Analyzer<'_>) -> Vec<(String, Value)> {
 		let mut props: Vec<(String, Value)> = Vec::new();
-		let base_segs = base.get_path_segments();
-		let inst_segs = inst.get_path_segments();
+		let declared = base.template_segments();
+		let segments = inst.url_segments();
 
-		let mut inst_idx = 0usize;
-		for base_idx in 0..base_segs.len() {
-			let base_seg = &base_segs[base_idx];
-			let dynamic = base.find_dynamic_in_segment(base_seg);
-
-			if let Some(dynamic) = dynamic {
-				let is_catch_all =
-					dynamic.expression == DYN_CATCH_ALL || dynamic.expression == DYN_OPT_CATCH_ALL;
-				let var_node = match dynamic.children.iter().find(|n| n.expression == VARIABLE) {
-					Some(v) => v,
-					None => {
-						inst_idx += 1;
-						continue;
-					}
-				};
-				let var_name = base.get_node_name(var_node);
-
-				if is_catch_all {
-					let static_after = base_segs[base_idx + 1..]
-						.iter()
-						.filter(|s| base.find_dynamic_in_segment(s).is_none())
-						.count();
-					let end_slice =
-						if static_after > 0 { inst_segs.len().saturating_sub(static_after) } else { inst_segs.len() };
-					let catch_all_segs = &inst_segs[inst_idx.min(end_slice)..end_slice.max(inst_idx)];
-					let list: Vec<String> = catch_all_segs
-						.iter()
-						.map(|seg| {
-							let raw = inst.segment_content(seg);
-							decode_uri_component_utf8(&raw).unwrap_or(raw)
-						})
-						.collect();
-					inst_idx += catch_all_segs.len();
-					props.push((var_name, Value::List(list)));
-				} else {
-					let inst_seg = match inst_segs.get(inst_idx) {
-						Some(s) => s,
-						None => return Vec::new(),
-					};
-					let raw_content = inst.segment_content(inst_seg);
-					let value = decode_uri_component_utf8(&raw_content).unwrap_or(raw_content);
-					props.push((var_name, Value::Str(value)));
-					inst_idx += 1;
-				}
-			} else {
-				let inst_seg = match inst_segs.get(inst_idx) {
-					Some(s) => s,
-					None => return Vec::new(),
-				};
-				let base_raw_content = base.segment_content(base_seg);
-				let base_raw = decode_uri_component_utf8(&base_raw_content).unwrap_or(base_raw_content);
-				let inst_raw_content = inst.segment_content(inst_seg);
-				let inst_raw = decode_uri_component_utf8(&inst_raw_content).unwrap_or(inst_raw_content);
-				if base_raw != inst_raw {
+		let mut index = 0usize;
+		for (position, segment) in declared.iter().enumerate() {
+			let Some(dynamic) = find_dynamic(segment) else {
+				let Some(range) = segments.get(index) else { return Vec::new() };
+				let expected = base.slice(segment.start, segment.end);
+				if decode_uri_component_utf8(&expected).unwrap_or(expected) != inst.decoded(*range) {
 					return Vec::new();
 				}
-				inst_idx += 1;
+				index += 1;
+				continue;
+			};
+			let Some(variable) = variable_of(dynamic) else {
+				index += 1;
+				continue;
+			};
+			let key = base.get_node_name(variable);
+
+			if dynamic.expression != DYNAMIC {
+				let end = Self::catch_all_end(&segments, index, &declared[position + 1..]);
+				props.push((key, Value::List(inst.catch_all_values(&segments, index, end))));
+				index = end;
+			} else {
+				let Some(range) = segments.get(index).filter(|(start, end)| end > start) else { return Vec::new() };
+				props.push((key, Value::Str(inst.decoded(*range))));
+				index += 1;
 			}
 		}
 
-		if inst_idx != inst_segs.len() {
-			return Vec::new();
-		}
-		props
+		if index == segments.len() { props } else { Vec::new() }
 	}
 
-	pub fn get_fragment_instance(base: &Analyzer<'_>, inst: &Analyzer<'_>) -> Vec<(String, String)> {
-		let mut output = Vec::new();
-		let base_hash = base.fragment_node();
-		let inst_hash = inst.fragment_node();
-
-		if let (Some(base_hash), Some(inst_hash)) = (base_hash, inst_hash) {
-			if !inst_hash.children.is_empty() && !base_hash.children.is_empty() {
-				let key = base.read_fragment_body(base_hash);
-				let val = inst.read_fragment_body(inst_hash);
-				if let (Some(key), Some(val)) = (key, val) {
-					if !key.is_empty() && !val.is_empty() {
-						output.push((key, val));
-					}
-				}
-			}
-		}
-		output
+	pub fn get_fragment_instance(base: &Analyzer<'_>, inst: &Analyzer<'_>) -> Option<(String, String)> {
+		Some((base.get_fragment()?, inst.get_fragment()?))
 	}
 }

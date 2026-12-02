@@ -11,9 +11,23 @@ export type DisplayRow = {
   end: string
 }
 
+/**
+ * How an input is read.
+ *
+ * - `'template'`: a route template. `:id`, `[id.number]`, `[...slug]`, `*` and
+ *   `?page.number=1` are declarations, and mistakes are reported in `errors`.
+ * - `'url'`: a concrete URL, such as a request target. Only the URL delimiters have a
+ *   meaning, every other character is text, and any input is accepted.
+ */
+export type ParseMode = 'template' | 'url'
+
+/** Options of `parse()` and `new AST()`. */
 export type ASTOptionalOptions = {
+  /** How `input` is read. Default: `'template'`. */
+  mode?: ParseMode
+  /** Nodes that were already parsed: `input` is not parsed again. */
   nodes?: Node[]
-  /** Sobrescreve a flag calculada (ex.: `fromBuffer` futuro). Quando omitido, deriva dos nós. */
+  /** Overrides the flag derived from `nodes`. */
   isDynamic?: boolean
 }
 

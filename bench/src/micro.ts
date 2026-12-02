@@ -1,31 +1,29 @@
-import './initWasmSync.js'
-import {
-  analyzeFragment, analyzeHostname, analyzeParamsTemplate, analyzePathname,
-  analyzePort, analyzeProtocol, analyzeSearchTemplate, parsePathView,
-} from 'wasm'
+import { createUrlAstAdapter } from './parser/url-ast.js'
 
-const FULL_URL = 'http://localhost:3000/users/:id=number?a=array&b#c'
+const urlAst = createUrlAstAdapter()
+
+const FULL_URL = 'http://localhost:3000/users/:id.number?a.array&b#c'
 const QUERY_URL = 'http://localhost:3000/search?q=hello&lang=en&page=2'
 const FRAGMENT_URL = 'http://localhost:3000/docs#section-3'
 const COMPLEX_URL = 'https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top'
 const QUERY_ONLY = 'frappucino=muffin&goat=scone&pond=moose&foo=bar&foo=baz'
 
 const tasks: [string, () => unknown][] = [
-  ['Parse (Simple)',     () => parsePathView(QUERY_URL)],
-  ['Parse (Complex)',    () => parsePathView(COMPLEX_URL)],
-  ['Params (Template)',  () => analyzeParamsTemplate(FULL_URL)],
-  ['Query (Simple)',     () => analyzeSearchTemplate(QUERY_URL)],
-  ['Query (Complex)',    () => analyzeSearchTemplate(COMPLEX_URL)],
-  ['Query (Bare)',       () => analyzeSearchTemplate(`http://localhost?${QUERY_ONLY}`)],
-  ['Fragment (Simple)',  () => analyzeFragment(FRAGMENT_URL)],
-  ['Fragment (Complex)', () => analyzeFragment(COMPLEX_URL)],
-  ['Hostname (Simple)',  () => analyzeHostname(QUERY_URL)],
-  ['Hostname (Complex)', () => analyzeHostname(COMPLEX_URL)],
-  ['Port',               () => analyzePort(COMPLEX_URL)],
-  ['Protocol (HTTP)',    () => analyzeProtocol(QUERY_URL)],
-  ['Protocol (HTTPS)',   () => analyzeProtocol(COMPLEX_URL)],
-  ['Pathname (Simple)',  () => analyzePathname(QUERY_URL)],
-  ['Pathname (Complex)', () => analyzePathname(COMPLEX_URL)],
+  ['Parse (Simple)',     () => urlAst.parse!(QUERY_URL)],
+  ['Parse (Complex)',    () => urlAst.parse!(COMPLEX_URL)],
+  ['Params (Template)',  () => urlAst.params!(FULL_URL)],
+  ['Query (Simple)',     () => urlAst.query!(QUERY_URL)],
+  ['Query (Complex)',    () => urlAst.query!(COMPLEX_URL)],
+  ['Query (Bare)',       () => urlAst.query!(`http://localhost?${QUERY_ONLY}`)],
+  ['Fragment (Simple)',  () => urlAst.fragment!(FRAGMENT_URL)],
+  ['Fragment (Complex)', () => urlAst.fragment!(COMPLEX_URL)],
+  ['Hostname (Simple)',  () => urlAst.hostname!(QUERY_URL)],
+  ['Hostname (Complex)', () => urlAst.hostname!(COMPLEX_URL)],
+  ['Port',               () => urlAst.port!(COMPLEX_URL)],
+  ['Protocol (HTTP)',    () => urlAst.protocol!(QUERY_URL)],
+  ['Protocol (HTTPS)',   () => urlAst.protocol!(COMPLEX_URL)],
+  ['Pathname (Simple)',  () => urlAst.pathname!(QUERY_URL)],
+  ['Pathname (Complex)', () => urlAst.pathname!(COMPLEX_URL)],
 ]
 
 function timeTask(fn: () => unknown): number {

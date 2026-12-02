@@ -9,3 +9,19 @@ pub struct ErrorLog {
 	pub start: u32,
 	pub end: u32,
 }
+
+/// Errors reported for one input. A hostile input can hold one mistake per character.
+pub const MAX_ERRORS: usize = 64;
+
+/// Records `error`, up to [`MAX_ERRORS`].
+pub fn push_error(errors: &mut Vec<ErrorLog>, error: ErrorLog) {
+	if errors.len() < MAX_ERRORS {
+		errors.push(error);
+	}
+}
+
+/// Why a declared parameter has no value in a URL. Thrown by the TypeScript bridge.
+pub struct ParamError {
+	pub error: ErrorLog,
+	pub param: String,
+}

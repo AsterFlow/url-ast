@@ -11,7 +11,7 @@ console.log('q:', simpleParams.get('q'))       // 'typescript'
 console.log('tags:', simpleParams.get('tag')) // ['news', 'programming'] (Auto-detects multiples)
 
 // 2. Template-based Extraction (Ideal for Key Validation)
-const template = new Analyze('?category&page&limit')
+const template = new Analyze('?category&page&~limit')
 const actual = new Analyze('/search?category=books&page=1&other=ignored', template)
 
 const templatedParams = actual.getSearchParams()

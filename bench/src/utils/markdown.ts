@@ -30,12 +30,13 @@ ${rows}
 `;
   }).join('\n\n');
 
-  return `# 📊 URL-AST Benchmark Report
+  return `# url-ast benchmark report
 
-> Generated: ${new Date().toUTCString()}
+> Generated: ${new Date().toUTCString()} with \`bun run benchmark\` on Bun ${Bun.version}, ${process.platform} ${process.arch}
 
 The following benchmarks compare **url-ast** against other URL / query-string parsing libraries.
-Each section only includes libraries that **natively** implement the tested operation — no shims or regex fallbacks.
+Each section only includes libraries that implement the tested operation themselves.
+Every library is measured through its public API. url-ast pays for the JS/WASM boundary on each call.
 
 > Lower latency is better. Higher throughput is better.
 

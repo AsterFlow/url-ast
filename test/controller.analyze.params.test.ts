@@ -37,8 +37,8 @@ describe('Controller: Analyze (Parameters and Fragments)', () => {
         expect(params).toEqual({ id: '42', postId: '100' })
       })
 
-      it('should return empty object when nodeSlash is missing or not a path', () => {
-        const template = new Analyze('/:id')
+      it('should return an empty object when the path has no value for an optional parameter', () => {
+        const template = new Analyze('/:~id')
         const instance = new Analyze('/', template)
         const params = instance.getParams()
         expect(params).toEqual({} as any)
@@ -168,7 +168,7 @@ describe('Controller: Analyze (Parameters and Fragments)', () => {
       })
 
       it('should handle base parser and missing values', () => {
-        const template = new Analyze('?q:string')
+        const template = new Analyze('?~q.string')
         const instance = new Analyze('?other=val', template)
         const searchParams = instance.getSearchParams()
         expect(Object.keys(searchParams)).not.toContain('q')

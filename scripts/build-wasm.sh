@@ -50,7 +50,9 @@ fi
 RAW=target/wasm32-unknown-unknown/release/wasm.wasm
 echo "[2/4] wasm-bindgen -> $OUT_DIR"
 # Drop the name + producers sections and skip demangling: pure size, no runtime cost.
+# The reset function lets the bridge replace an instance that trapped (src/wasmBridge.ts).
 wasm-bindgen "$RAW" --target web --out-dir "$OUT_DIR" --out-name wasm \
+  --experimental-reset-state-function \
   --remove-name-section --remove-producers-section --no-demangle
 
 echo "[3/4] wasm-opt (-Oz, size)"

@@ -114,12 +114,7 @@ export const grammarTokens = [
   ...Object.values(Operators),
 ].filter((tokenValue): tokenValue is number => typeof tokenValue === 'number')
 
-/**
- * Expressões que tornam uma rota dinâmica (`:var`, `[id]`,
- * `[...slug]`, `[[...slug]]`, `*`). Fonte única usada pelo
- * fallback TS (ex.: `fromBuffer`) — o caminho principal vem
- * do parser Rust/WASM (`is_dynamic`) sem varredura extra.
- */
+/** Node kinds that make a route dynamic: `:var`, `[id]`, `[...slug]`, `[[...slug]]` and `*`. */
 export const DYNAMIC_EXPRESSIONS: ReadonlySet<number> = new Set([
   InternalExpression.Variable,
   InternalExpression.Dynamic,

@@ -6,9 +6,6 @@
   "devDependencies": {
     "@types/bun": "latest"
   },
-  "peerDependencies": {
-    "typescript": "^5"
-  },
   "dependencies": {
     "fast-querystring": "^1.1.2",
     "qs": "^6.15.0",

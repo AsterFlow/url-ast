@@ -26,10 +26,10 @@ console.log('\n4. Example with Casting Error:')
 try {
   const badUrl = '/api/v2/users/abc?active=not-a-boolean'
   const badAnalyzer = new Analyze(badUrl, template)
-  badAnalyzer.getParams() // Will throw because 'abc' is not a number
+  badAnalyzer.getParams() // Will throw because 'v2' is not a number
 } catch (error) {
   if (error instanceof ErrorLog) {
-    console.log('Caught Error:', error)
+    console.log('Caught Error:', error.code, error.param, error.message)
   } else {
     console.log('Not Analyzer Error: ', error)
   }

@@ -77,17 +77,12 @@ pub enum ContentTypes {
 // Byte constants for the grammar tokens used across the parser/analyzer.
 pub const SLASH: u8 = GeneralDelimiters::Slash as u8;
 pub const HASH: u8 = GeneralDelimiters::Hash as u8;
-pub const COMMA: u8 = GeneralDelimiters::Comma as u8;
 pub const QUERY: u8 = ParameterDelimiters::Query as u8;
-pub const AMPERSAND: u8 = ParameterDelimiters::Ampersand as u8;
-pub const SEMICOLON: u8 = ParameterDelimiters::Semicolon as u8;
 pub const COLON: u8 = DynamicVariableDelimiters::Colon as u8;
 pub const LBRACKET: u8 = DynamicVariableDelimiters::LeftBracket as u8;
 pub const RBRACKET: u8 = DynamicVariableDelimiters::RightBracket as u8;
-pub const ASTERISK: u8 = CatchAllExpression::Asterisk as u8;
 pub const DOT: u8 = Operators::TypeAnnotation as u8;
 pub const EQUALS: u8 = Operators::Default as u8;
-pub const TILDE: u8 = Operators::Not as u8;
 pub const NONE: u8 = InternalExpression::None as u8;
 
 // === type-annotation helpers (port of src/types/node.ts) ===

@@ -1,18 +1,21 @@
 import { AST } from './controllers/AST'
 import { Analyze } from './controllers/Analyze'
 import type { AnalyzeChain, AnalyzeInstance } from './types/analyze'
+import type { ParseMode } from './types/ast'
 
 /**
- * Parses a URL/template into an {@link AST} (parsing runs in Rust/WASM).
+ * Parses a template, or a concrete URL with `{ mode: 'url' }`, into an {@link AST}.
  *
+ * @param input - Template or URL.
+ * @param options - `mode`: how `input` is read (default `'template'`).
  * @example
  * ```ts
  * import { parse } from 'url-ast'
  * const ast = parse('/users/[id]')
  * ```
  */
-export function parse<const Path extends string>(input: Path): AST<Path> {
-  return new AST(input)
+export function parse<const Path extends string>(input: Path, options?: { mode?: ParseMode }): AST<Path> {
+  return new AST(input, options)
 }
 
 /**

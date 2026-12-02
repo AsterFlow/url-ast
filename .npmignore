@@ -16,7 +16,6 @@
 # Development files
 build.ts
 *.test.ts
-CHANGELOG.md
 
 # Rust / WASM sources (only compiled dist/wasm ships)
 /wasm
@@ -55,10 +54,17 @@ Thumbs.db
 *.swp
 *.swo
 
-# Temporary files
+# Temporary & local files
 *.tmp
 *.tgz
 *.temp
 .cache
+*.tsbuildinfo
+.env
+.env.*
+/.handoff
+/.claude
+/target
+/pkg
 
 bun.lock

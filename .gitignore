@@ -13,8 +13,8 @@ coverage
 
 # logs
 logs
-_.log
-report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
+*.log
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # dotenv environment variable files
 .env
@@ -27,7 +27,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .eslintcache
 .cache
 *.tsbuildinfo
-*.tgz
 
 # IntelliJ based IDEs
 .idea
@@ -36,7 +35,7 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .DS_Store
 
 .early.coverage
-/docs
+
 /.next
 /public
 
@@ -45,3 +44,10 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 /pkg
 /wasm/pkg
 Cargo.lock.bak
+
+# OS / temp / coding agents
+Thumbs.db
+*.tmp
+*.temp
+/.handoff/
+/.claude/

@@ -1,4 +1,4 @@
-/// Decodifica componente URI com sequências `%HH`, validando UTF-8 (equivalente prático a `decodeURIComponentUTF8` em TS).
+/// Decodes the `%HH` sequences of a URI component. `None` when one is malformed or the result is not UTF-8.
 pub fn decode_uri_component_utf8(s: &str) -> Option<String> {
 	if !s.as_bytes().contains(&b'%') {
 		return Some(s.to_string());

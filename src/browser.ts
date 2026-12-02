@@ -8,9 +8,8 @@
  * @example
  * ```ts
  * import { initWasm, Analyze } from 'url-ast/browser'
- * import wasmUrl from 'url-ast/wasm/wasm_bg.wasm?url'
  *
- * await initWasm(wasmUrl)
+ * await initWasm('/assets/wasm_bg.wasm')
  * new Analyze('/users/:id.number')
  * ```
  */
