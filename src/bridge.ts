@@ -40,8 +40,7 @@ interface FastBuffer extends Buffer {
 
 const NodeBuffer = (globalThis as unknown as { Buffer?: { from(buffer: ArrayBufferLike): FastBuffer; prototype: FastBuffer } }).Buffer
 
-/** Lengths that `utf8Write` copies faster than `encodeInto`: some in Node.js, none in Bun. */
-const FAST_WRITE = 33
+/** Up to this length `utf8Write` copies faster than `encodeInto`: some in Node.js, none in Bun. */
 const fastWriteEnd = typeof NodeBuffer?.prototype.utf8Write === 'function' && !('Bun' in globalThis) ? 512 : 0
 
 /** Asks for the text of an answer as Latin-1 when it fits, which `Buffer` reads faster than UTF-8. */
@@ -307,7 +306,7 @@ class Engine {
         return
       }
     }
-    if (units >= FAST_WRITE && units <= fastWriteEnd && 3 * units <= this.capacity) {
+    if (units <= fastWriteEnd && 3 * units <= this.capacity) {
       this.written = this.buffer!.utf8Write(input, this.input, this.capacity)
       return
     }

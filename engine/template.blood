@@ -69,6 +69,8 @@ priv struct Work {
 	root: u64 = NONE
 	is_dynamic: bool = false
 	has_catch_all: bool = false
+	/// Something follows the catch-all or the wildcard, which is an error.
+	is_cut: bool = false
 	/// The path is preceded by nothing, or by `scheme://host`.
 	is_plain_origin: bool = false
 	path: u64 = 0
@@ -306,7 +308,10 @@ priv fn path(b: [u8], start: u64, mut w: Work, mut out: [u32], mut text: [u8]) {
 	while index < b.len {
 		let c: u8 = b[index]
 		if c == '/' {
-			if w.has_catch_all { fail_at(mut w, mut out, mut text, .AfterCatchAll, index, index + 1) }
+			if w.has_catch_all {
+				w.is_cut = true
+				fail_at(mut w, mut out, mut text, .AfterCatchAll, index, index + 1)
+			}
 			if index > start && b[index - 1] == '/' { fail_at(mut w, mut out, mut text, .Slashes, index, index + 1) }
 			index += 1
 			segment = index
@@ -637,8 +642,11 @@ priv fn steps(b: [u8], list: Vec<Segment>, mut w: Work, mut out: [u32], mut text
 		if segment.dynamic == NONE {
 			reserved -= 1
 			let from: u64 = w.c.at
-			urlast.text.decode_or_raw(b, segment.start, segment.end, mut text, mut w.c)
-			out[end] = urlast.program.STATIC
+			// A star that is text is written `%2A`. With more segments after it the template is wrong, and it reads as text.
+			let is_wildcard: bool = !w.is_cut && segment.end > segment.start && b[segment.end - 1] == '*'
+			let last: u64 = if is_wildcard { segment.end - 1 } else { segment.end }
+			urlast.text.decode_or_raw(b, segment.start, last, mut text, mut w.c)
+			out[end] = if is_wildcard { urlast.program.WILDCARD } else { urlast.program.STATIC }
 			urlast.answer.set_range(mut out, end + 1, from, w.c.at)
 		} else if segment.decl == NONE {
 			out[end] = urlast.program.IGNORED

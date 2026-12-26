@@ -34,6 +34,18 @@ describe('Controller: Analyze (Static Props)', () => {
       expect(instance.getStaticProps()).toEqual({ path: ['guides', 'testing', 'intro'] })
     })
 
+    it.each([
+      ['/:org/*', '/acme/files/a', { org: 'acme' }],
+      ['/:org/*', '/acme', {}],
+      ['/:org/v*', '/acme/v1/a', { org: 'acme' }],
+      ['/:org/v*', '/acme/w1', {}],
+      ['/:org/caf%C3%A9*', '/acme/caf%c3%a9s', { org: 'acme' }],
+      ['/:org/%2A', '/acme/files', {}],
+      ['/:org/%2A', '/acme/*', { org: 'acme' }]
+    ])('should accept the rest of the path for the wildcard of %s on %s', (template, url, props) => {
+      expect(new Analyze(url, new Analyze(template)).getStaticProps()).toEqual(props)
+    })
+
     it('should return an empty object for a non-matching static path part', () => {
       const template = new Analyze('/admin/[id]')
       const instance = new Analyze('/users/123', template)

@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org). The dates are those of the npm releases, in UTC.
 
+## 6.0.2 (2026-12-26)
+
+- `getStaticProps()` accepts the rest of the path for a `*` at the end of a template. For `/:org/*` and `/acme/files/a` it gave `{}`, because it looked for a star in the URL. Now it gives `{ org: "acme" }`, like `getParams()`.
+- In Node.js, URLs of 17 to 32 characters are read faster.
+- The engine can read values from positions that a router already found. Version 3 of [Reminist](https://github.com/AsterFlow/Reminist), in development, uses it.
+
 ## 6.0.1 (2026-12-26)
 
 Corrections of a security test of the library. No case was found in which a URL reads or writes memory outside its place.

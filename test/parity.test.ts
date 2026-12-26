@@ -3,7 +3,7 @@ import * as published from 'url-ast-v5'
 import * as current from '../src/index'
 
 /*
- * Compares the values and the errors with url-ast@5.0.0, whose syntax tree version 6 replaced. Only nine defects of
+ * Compares the values and the errors with url-ast@5.0.0, whose syntax tree version 6 replaced. Only ten defects of
  * 5.0.0 may differ, and none of them is just tolerated: `Oracle` rewrites a template or a URL that shows a defect into
  * one that 5.0.0 reads correctly, so every read has one exact expected value. The rewrite uses private characters, which
  * `unseal` turns back.
@@ -31,6 +31,7 @@ const DEFECTS = {
 	7: 'a fragment with a malformed escape disappears',
 	8: 'an unclosed enum list accepts any value',
 	9: 'an empty or invalid name or type passes without an error',
+	10: 'getStaticProps() compares the "*" at the end of a path as text',
 } as const
 type Defect = keyof typeof DEFECTS
 
@@ -217,6 +218,23 @@ function droppedTildes(text: string): number[] {
 }
 
 interface Name extends Span { raw: string }
+
+/** The URL with the literal text of the `*` that ends the path of `template`, when that `*` accepts it. 5.0.0 then compares equal texts. */
+function starUrl(template: string, url: string): string {
+	const base = new current.Analyze(template, { mode: 'template' }).ast.toJSON().path
+	const { start, end } = new current.Analyze(url, { mode: 'url' }).ast.toJSON().path
+	const path = url.slice(start, end)
+	// The empty segments of a template take no position.
+	const count = base.segments.filter((segment) => segment.end > segment.start).length - 1
+	const stars = base.segments.flatMap(({ parts }) => parts).filter((part) => part.type === 'Wildcard' || (part.type === 'Parameter' && part.catchAll))
+	const last = base.segments.at(-1)
+	if (stars.length !== 1 || !last || last.end !== base.end || stars[0]!.end !== last.end || stars[0]!.type !== 'Wildcard') return url
+	const prefix = template.slice(last.start, last.end - 1)
+	const segments = path.replace(/^\//, '').replace(/\/$/, '').split('/')
+	const segment = segments[count]
+	if (path === '' || segment === undefined || !(decode(segment) ?? segment).startsWith(decode(prefix) ?? prefix)) return url
+	return `${url.slice(0, start)}/${[...segments.slice(0, count), `${prefix}*`].join('/')}${url.slice(end)}`
+}
 
 class Oracle {
 	readonly defects = new Set<Defect>()
@@ -566,7 +584,8 @@ class Comparison {
 		const matched = oracle.matchKeys(sealed)
 		const params = (library: Library, input: string, base: string) => create(library, input, base).getParams()
 		this.compare('request.getParams', defects(2, 3, 5, 8, 9), [url, template], [sealed, oracle.values], params)
-		this.compare('request.getStaticProps', defects(2, 5, 9), [url, template], [sealed, oracle.values], (library, input, base) => create(library, input, base).getStaticProps())
+		const starred = starUrl(template, sealed)
+		this.compare('request.getStaticProps', [...defects(2, 5, 9), ...(starred === sealed ? [] : [10 as const])], [url, template], [starred, oracle.values], (library, input, base) => create(library, input, base).getStaticProps())
 		this.compare('request.getSearchParams', defects(1, 2, 3, 5, 8), [url, template], [matched.text, oracle.values], (library, input, base) => create(library, input, base).getSearchParams(), matched.back)
 		this.compare('request.getFragment', defects(2, 4, 7), [url, template], [keepFragment(sealed), oracle.fragment], (library, input, base) => create(library, input, base).getFragment())
 
@@ -712,6 +731,7 @@ const UNTESTED: Record<string, [string, string][]> = {
 	'an empty value is not a missing one': [...against('/x?p.number=1', ['/x?p=', '/x?p', '/x', '/x?p=x&p=2', '/x?p=2&p=x', '/x?p=2&p=3']), ...against('/x?p=1', ['/x?p=', '/x?p&p=2']), ...against('/:p.number=1', ['/', '//', '/%20'])],
 	'order of the keys': [...against('/x?a=1&b&~c&d=4', ['/x?d=1&b=2', '/x?b=1&a=2&b=3', '/x?c=1&b=2', '/x?z=1&b=1']), ['/:z/:a/:m', '/1/2/3'], ['/:2/:1/:b', '/x/y/z'], ['/x?2&1&b', '/x?b=1&2=2&1=3']],
 	'neighbours in a segment': [['/pre[id]', '/anything'], ['/[id]post', '/xpost'], ['/[a][b]', '/1/2'], ['/[a]:b', '/1/2'], ['/a[...b]c', '/1/2/3'], ['/a*b', '/ab'], ['/*[a]', '/1/2'], ['/[a]*', '/1/2'], ['/~[a]', '/1']],
+	'wildcard at the end': [...against('/a/:x/*', ['/a/1/2', '/a/1/2/3', '/a/1', '/a/1/', '/b/1/2', '/a/1/*', '/a/1//']), ...against('/:x/v%31*?q', ['/a/v1', '/a/v12/b?q=1', '/a/%761/b', '/a/v2', '/a/v']), ['/*', '/'], ['/:x/%2A', '/a/b'], ['/:x/%2A', '/a/*']],
 	'wildcard': against('/a/*/:b', ['/a/x/1', '/a/*/1', '/a/%2A/1', '/a/x', '/a//1', '/a/x/y/1']),
 	'static text': [...against('/a/:b', ['/x/1', '/a/1/2/3', '/a/1', '/%61/1', '/a%zz/1', '/A/1']), ...against('/a%20b/~me/:c', ['/a b/me/1', '/a%20b/~me/1', '/a%20b/me/']), ['/a%zz/:b', '/a%zz/1'], ['/a', '/a'], ['/:a', '/1/'], ['/:a/', '/1']],
 	'static props without a value': [...against('/a/:~b', ['/a', '/a/', '/a/1']), ...against('/a/:b=1', ['/a', '/a/2']), ...against('/a/[[b]]', ['/a', '/a/3']), ...against('/a/[[...b]]', ['/a', '/a/1/2', '/a//1//'])],
@@ -788,6 +808,7 @@ const FIXED: [Defect, string, string, string, unknown][] = [
 	[8, '/?a.enum[b', '/?a=z', 'request.getSearchParams', refusal('E_CAST_ENUM', 'Value "z" is not allowed. Allowed: "b".', 2, 5, 'a')],
 	[9, '/[id(x)]', '/1', 'request.getParams', {}],
 	[9, '/[id(x)]', '/1', 'template.getParams', []],
+	[10, '/:x/*', '/a/b/c', 'request.getStaticProps', { x: 'a' }],
 ]
 
 /** Templates that need an error, and the part it must touch. */

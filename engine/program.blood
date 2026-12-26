@@ -26,6 +26,8 @@ pub const STATIC: u32 = 0
 pub const IGNORED: u32 = 1
 pub const PLAIN: u32 = 2
 pub const CATCH_ALL: u32 = 3
+/// `*`: its text is what stands before the star in the same segment.
+pub const WILDCARD: u32 = 4
 
 pub const DECL: u64 = 16
 pub const KIND: u64 = 0

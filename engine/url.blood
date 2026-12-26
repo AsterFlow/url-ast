@@ -172,11 +172,12 @@ priv fn static_props(b: [u8], path: u64, path_end: u64, t: [u32], pool: [u8], mu
 			let coded: bool = urlast.text.find(b, from, to, '%') < to
 			let begin = c
 			if coded { urlast.text.decode_or_raw(b, from, to, mut text, mut c) }
-			if kind == urlast.program.STATIC {
+			if kind == urlast.program.STATIC || kind == urlast.program.WILDCARD {
 				let expected = pool[d..t[step + 2].to_u64()]
-				let is_same: bool = if coded { urlast.text.same(text[begin.at..c.at], expected) } else { urlast.text.same(b[from..to], expected) }
-				if !is_same { return false }
+				let found = if coded { text[begin.at..c.at] } else { b[from..to] }
 				c = begin
+				if kind == urlast.program.WILDCARD { return found.len >= expected.len && urlast.text.same(found[0..expected.len], expected) }
+				if !urlast.text.same(found, expected) { return false }
 			} else if coded {
 				urlast.answer.record(mut out, mut at, (d.to_u32() << 8) | urlast.answer.DECODED, 0, begin.units.to_u32(), c.units.to_u32())
 			} else {
@@ -255,6 +256,14 @@ pub fn request(b: [u8], n: u64, units: u64, mut t: [u32], pool: [u8], want: u32,
 		if static_props(b, path, path_end, t, pool, mut out, mut text, mut c, mut at) { flags = flags | urlast.answer.HAS_STATIC } else { at = first }
 		urlast.answer.set_range(mut out, urlast.answer.STATIC, first, at)
 	}
+	rest(b, n, units, mut s, mut t, pool, want, flags, mut out, mut text, mut c, mut at)
+}
+
+/// Writes the query and the fragment, from the end of the path at `s`, and closes the answer. Returns the flags.
+@inline(always)
+@overflow(wrap)
+priv fn rest(b: [u8], n: u64, units: u64, mut s: urlast.text.Scan, mut t: [u32], pool: [u8], want: u32, before: u32, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64) -> u32 {
+	let flags: u32 = before
 	if (want & WANT_SEARCH) != 0 {
 		let first: u64 = at
 		if t[urlast.program.TOTAL] > t[urlast.program.PATH_COUNT] {
@@ -272,6 +281,45 @@ pub fn request(b: [u8], n: u64, units: u64, mut t: [u32], pool: [u8], want: u32,
 	flags = close(flags, want, mut out, mut text, c)
 	if n != units { urlast.answer.widen(b[0..n], mut out, true) }
 	flags
+}
+
+/// The answer of `request` for a router, which knows already where each path value lies. Returns the flags.
+/// `ways` has the start and the end of each path declaration in `b`, in the order of the template: one segment, the rest of the
+/// path for a catch-all, or an empty range when there is no value. `s` is at the end of the path, with the bytes that it saw.
+/// Origin, pathname and static props are not written.
+@overflow(wrap)
+pub fn at_ways(b: [u8], n: u64, units: u64, mut s: urlast.text.Scan, mut t: [u32], pool: [u8], ways: [u32], want: u32, mut out: [u32], mut text: [u8]) -> u32 {
+	urlast.answer.open(mut out)
+	assert t[urlast.program.SEAL] == urlast.program.SEALED
+	let c = urlast.text.Cursor {}
+	let flags: u32 = 0
+	let at: u64 = urlast.answer.RECORDS
+	if (want & WANT_PARAMS) != 0 && !way_params(b, n, (s.seen & urlast.text.PERCENT) != 0, t, pool, ways, mut out, mut text, mut c, mut at) {
+		flags = urlast.answer.PARAMS_REFUSED
+	}
+	urlast.answer.set_range(mut out, urlast.answer.PARAMS, urlast.answer.RECORDS, at)
+	rest(b, n, units, mut s, mut t, pool, want, flags, mut out, mut text, mut c, mut at)
+}
+
+/// Writes the path params that lie at `ways`. False when one is refused.
+@inline(always)
+@overflow(wrap)
+priv fn way_params(b: [u8], n: u64, has_percent: bool, t: [u32], pool: [u8], ways: [u32], mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64) -> bool {
+	let count: u64 = t[urlast.program.PATH_COUNT].to_u64()
+	// A catch-all is the last declaration of its path.
+	let list: u64 = if t[urlast.program.HAS_CATCH_ALL] != 0 { count - 1 } else { count }
+	for d: u64 in 0..count {
+		let from: u64 = ways[2 * d].to_u64()
+		let to: u64 = ways[2 * d + 1].to_u64()
+		if d == list {
+			let w = walk(b, from, to)
+			gather(b, mut w, 0, d, mut out, mut text, mut c, mut at)
+		} else if to > from {
+			let is_coded: bool = has_percent && urlast.text.find(b, from, to, '%') < to
+			if !urlast.program.store(b, from, to, is_coded, t, pool, d, from, to, mut out, mut text, mut c, mut at, urlast.answer.PARAMS_REFUSAL) { return false }
+		} else if !urlast.program.absent(t, pool, d, n, mut out, mut text, mut c, mut at, urlast.answer.PARAMS_REFUSAL) { return false }
+	}
+	true
 }
 
 /// Answers the URL `b[0..n]` without a template. Returns the flags.
