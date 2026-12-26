@@ -6,6 +6,10 @@
 """Draws the banner of the README: a red blood cell made only of routes.
 
 	uv run scripts/banner.py [output.webp]
+	uv run scripts/banner.py --social [output.jpg]
+
+With --social it draws the image that GitHub shows for the repository, and that a link to it has in a chat. That one is
+taller, because GitHub cuts its top and its base at the head of the page. Upload it in Settings > General > Social preview.
 
 Without uv: pip install brotli fonttools numpy pillow && python scripts/banner.py
 
@@ -24,9 +28,12 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 THEME = ROOT / 'docs/.vitepress/theme'
-OUTPUT = ROOT / '.github/assets/banner.webp'
+SOCIAL = '--social' in sys.argv
+OUTPUT = ROOT / '.github/assets' / ('social.jpg' if SOCIAL else 'banner.webp')
 
-WIDTH, HEIGHT = 2560, 960
+# Rows added above and below the banner.
+MARGIN = 160 if SOCIAL else 0
+WIDTH, HEIGHT = 2560, 960 + 2 * MARGIN
 CORNER = 36
 TITLE = 'url-ast'
 LINES = [('/users/:id.number', (255, 74, 92)), ('{ id: number }', (248, 236, 232))]
@@ -77,7 +84,7 @@ def thickness(r):
 
 def background():
 	y, x = np.mgrid[0:HEIGHT, 0:WIDTH]
-	glow = np.exp(-(((x - 1830) / 900) ** 2 + ((y - 500) / 560) ** 2))
+	glow = np.exp(-(((x - 1830) / 900) ** 2 + ((y - 500 - MARGIN) / 560) ** 2))
 	color = np.stack([0.027 + 0.17 * glow, 0.012 + 0.012 * glow, 0.016 + 0.03 * glow], -1)
 	# A little noise hides the bands of the gradient.
 	color += np.random.default_rng(1).normal(0, 0.006, (HEIGHT, WIDTH, 1))
@@ -134,7 +141,7 @@ def draw_cell(image, tape, glyphs, center, size, angles, line, opacity, blur):
 		if letter == ' ':
 			continue
 		near = 1 / (1 - point[2] * 0.22)
-		x, y = center[0] + point[0] * size * near, center[1] + point[1] * size * near
+		x, y = center[0] + point[0] * size * near, center[1] + MARGIN + point[1] * size * near
 		if not (-60 < x < WIDTH + 60 and -60 < y < HEIGHT + 60):
 			continue
 		color, alpha = shade(normal, opacity)
@@ -171,16 +178,20 @@ def main():
 		draw_cell(image, tape, glyphs, *cell)
 
 	draw = ImageDraw.Draw(image)
-	draw.text((120, 215), TITLE, font=font('anton', 330), fill=CREAM)
+	draw.text((120, 215 + MARGIN), TITLE, font=font('anton', 330), fill=CREAM)
 	small = font('openmono-400', 46)
 	for i, (text, color) in enumerate(LINES):
-		draw.text((128, 640 + 66 * i), text, font=small, fill=color)
+		draw.text((128, 640 + 66 * i + MARGIN), text, font=small, fill=color)
 
-	corners = Image.new('L', image.size)
-	ImageDraw.Draw(corners).rounded_rectangle((0, 0, WIDTH - 1, HEIGHT - 1), CORNER, fill=255)
-	image.putalpha(corners)
-	output = Path(sys.argv[1]) if len(sys.argv) > 1 else OUTPUT
-	image.save(output, quality=88)
+	if SOCIAL:
+		image = image.convert('RGB').resize((WIDTH // 2, HEIGHT // 2), Image.LANCZOS)
+	else:
+		corners = Image.new('L', image.size)
+		ImageDraw.Draw(corners).rounded_rectangle((0, 0, WIDTH - 1, HEIGHT - 1), CORNER, fill=255)
+		image.putalpha(corners)
+	paths = [argument for argument in sys.argv[1:] if argument != '--social']
+	output = Path(paths[0]) if paths else OUTPUT
+	image.save(output, quality=93 if SOCIAL else 88)
 	print(f'{output}: {output.stat().st_size} bytes')
 
 
