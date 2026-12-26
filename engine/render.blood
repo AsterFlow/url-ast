@@ -1,0 +1,335 @@
+/// Text for a terminal: the table of nodes, the colored input and the errors.
+///
+/// Texts are UTF-16 here, because the table measures and colors UTF-16 units, also those of a surrogate pair.
+namespace urlast.render
+
+const ESCAPE: u16 = 27
+const SPACE: u16 = 32
+const NEWLINE: u16 = 10
+
+const RESET: u32 = 0
+const RED: u32 = 31
+const WHITE: u32 = 37
+
+/// Length of the text. Units past the end of the buffer are counted and not written.
+priv struct Pen { at: u64 = 0 }
+
+priv fn put(mut out: [u16], mut p: Pen, unit: u16) {
+	if p.at < out.len { out[p.at] = unit }
+	p.at += 1
+}
+
+@inline(never)
+priv fn repeat(mut out: [u16], mut p: Pen, unit: u16, times: u64) {
+	for _: u64 in 0..times { put(mut out, mut p, unit) }
+}
+
+@inline(never)
+priv fn ascii(mut out: [u16], mut p: Pen, s: [u8]) {
+	for i: u64 in 0..s.len { put(mut out, mut p, s[i].to_u16()) }
+}
+
+@inline(never)
+priv fn units(mut out: [u16], mut p: Pen, s: [u16]) {
+	for i: u64 in 0..s.len { put(mut out, mut p, s[i]) }
+}
+
+@inline(never)
+priv fn digits(v: u32) -> u64 {
+	let n: u64 = 1
+	let rest: u32 = v / 10
+	while rest > 0 {
+		n += 1
+		rest = rest / 10
+	}
+	n
+}
+
+@inline(never)
+priv fn decimal(mut out: [u16], mut p: Pen, v: u32) {
+	let scale: u32 = 1
+	for _: u64 in 1..digits(v) { scale *= 10 }
+	while scale > 0 {
+		put(mut out, mut p, (48 + v / scale % 10).to_u16())
+		scale = scale / 10
+	}
+}
+
+@inline(never)
+priv fn paint(mut out: [u16], mut p: Pen, color: u32) {
+	put(mut out, mut p, ESCAPE)
+	put(mut out, mut p, 91)
+	decimal(mut out, mut p, color)
+	put(mut out, mut p, 109)
+}
+
+/// Color of an expression.
+@inline(never)
+priv fn color_of(code: u32) -> u32 {
+	match code {
+		0 => RESET,
+		35 | 38 | 44 | 47 | 58 | 59 | 63 | 243 => 90,
+		42 | 250 => 91,
+		203 | 254 => 92,
+		244 => 93,
+		201 | 245 => 94,
+		202 | 246 => 95,
+		251 => 96,
+		46 | 61 => 97,
+		200 => 34,
+		252 => 36,
+		253 => 33,
+		_ => WHITE,
+	}
+}
+
+/// Name of an expression or a type in the table. Empty when the code has none.
+@inline(never)
+priv fn name_of(code: u32) -> [u8] {
+	match code {
+		0 => b"None",
+		35 => b"Hash",
+		38 => b"Ampersand",
+		44 => b"Comma",
+		46 => b"TypeAnnotation",
+		47 => b"Slash",
+		58 => b"Colon",
+		59 => b"Semicolon",
+		61 | 203 => b"Default",
+		63 => b"Query",
+		91 => b"LeftBracket",
+		93 => b"RightBracket",
+		126 => b"Not",
+		200 => b"Dynamic",
+		201 => b"DynamicCatchAll",
+		202 => b"DynamicOptionalCatchAll",
+		239 => b"Array",
+		240 => b"Enum",
+		243 => b"Separator",
+		244 => b"Port",
+		245 => b"Hostname",
+		246 => b"Protocol",
+		247 => b"Boolean",
+		248 => b"String",
+		249 => b"Number",
+		250 => b"Wildcard",
+		251 => b"Path",
+		252 => b"Variable",
+		253 => b"Fragment",
+		254 => b"Parameter",
+		255 => b"Type",
+		_ => b"",
+	}
+}
+
+/// Units of `s` that a terminal shows: all but the sequences `ESC [ digits and ; m`.
+@inline(never)
+priv fn visible(s: [u16]) -> u64 {
+	let n: u64 = 0
+	let i: u64 = 0
+	while i < s.len {
+		if s[i] == ESCAPE && i + 1 < s.len && s[i + 1] == 91 {
+			let k: u64 = i + 2
+			while k < s.len && ((s[k] >= 48 && s[k] <= 57) || s[k] == 59) { k += 1 }
+			if k < s.len && s[k] == 109 {
+				i = k + 1
+				continue
+			}
+		}
+		n += 1
+		i += 1
+	}
+	n
+}
+
+/// Depth of node `i`, for a caller that asks for every node in order. `stack` holds the children still to come of each open node.
+@inline(never)
+priv fn descend(nodes: [u32], i: u64, mut stack: [u32], mut open: u64) -> u64 {
+	while open > 0 && stack[open - 1] == 0 { open -= 1 }
+	if open > 0 { stack[open - 1] -= 1 }
+	let depth: u64 = open
+	if urlast.tree.children(nodes, i) > 0 {
+		stack[open] = nodes[urlast.tree.NODE * i + 3]
+		open += 1
+	}
+	depth
+}
+
+const COLUMNS: u64 = 7
+const HEADERS: [[u8]; 7] = [b"Id", b"Symbol", b"Expression", b"Type", b"Optional", b"Start", b"End"]
+
+/// One row of the table, with the text of its node.
+priv struct Row { depth: u64, id: u32, kind: u32, value_type: u32, optional: bool, start: u32, end: u32 }
+
+priv fn row(nodes: [u32], i: u64, depth: u64) -> Row {
+	let at: u64 = urlast.tree.NODE * i
+	let head: u32 = nodes[at]
+	Row { depth: depth, id: (head & 255) + 1, kind: (head >> 8) & 255, value_type: (head >> 16) & 255, optional: ((head >> 24) & 1) == 1, start: nodes[at + 1], end: nodes[at + 2] }
+}
+
+@inline(never)
+priv fn content(input: [u16], r: Row) -> [u16] {
+	let end: u64 = std.num.min(r.end.to_u64(), input.len)
+	input[std.num.min(r.start.to_u64(), end)..end]
+}
+
+@inline(never)
+priv fn cell_width(input: [u16], r: Row, column: u64) -> u64 {
+	match column {
+		0 => digits(r.id),
+		1 => visible(content(input, r)) + if r.depth > 0 { 2 * r.depth + 1 } else { 0 },
+		2 => std.num.max(expression_name(r.kind).len, 1),
+		3 => std.num.max(name_of(r.value_type).len, 1),
+		4 => if r.optional { 3 } else { 1 },
+		5 => digits(r.start),
+		_ => digits(r.end),
+	}
+}
+
+@inline(never)
+priv fn expression_name(code: u32) -> [u8] {
+	let name = name_of(code)
+	if name.len == 0 { b"Unknown" } else { name }
+}
+
+priv fn symbol(input: [u16], r: Row, mut out: [u16], mut p: Pen) {
+	paint(mut out, mut p, color_of(r.kind))
+	if r.depth > 0 {
+		repeat(mut out, mut p, SPACE, 2 * (r.depth - 1))
+		put(mut out, mut p, 0x2514)
+		put(mut out, mut p, 0x2500)
+		put(mut out, mut p, SPACE)
+	}
+	units(mut out, mut p, content(input, r))
+	paint(mut out, mut p, RESET)
+}
+
+priv fn cell(input: [u16], r: Row, column: u64, mut out: [u16], mut p: Pen) {
+	match column {
+		0 => decimal(mut out, mut p, r.id),
+		1 => symbol(input, r, mut out, mut p),
+		2 => ascii(mut out, mut p, expression_name(r.kind)),
+		3 => {
+			let name = name_of(r.value_type)
+			if name.len == 0 { put(mut out, mut p, 45) } else { ascii(mut out, mut p, name) }
+		},
+		4 => if r.optional { ascii(mut out, mut p, b"Yes") } else { put(mut out, mut p, 45) },
+		5 => decimal(mut out, mut p, r.start),
+		_ => decimal(mut out, mut p, r.end),
+	}
+}
+
+/// Whether the roots with text follow each other, so that one pass over them finds the root of each unit.
+priv fn in_order(nodes: [u32]) -> bool {
+	let last: u32 = 0
+	let root: u64 = 0
+	while root < urlast.tree.count(nodes) {
+		let start: u32 = nodes[urlast.tree.NODE * root + 1]
+		let end: u32 = nodes[urlast.tree.NODE * root + 2]
+		if start < end {
+			if start < last { return false }
+			last = end
+		}
+		root = urlast.tree.after(nodes, root)
+	}
+	true
+}
+
+/// Writes every unit of the input in the color of the first root that holds it.
+priv fn colored(nodes: [u32], input: [u16], mut out: [u16], mut p: Pen) {
+	let total: u64 = urlast.tree.count(nodes)
+	let is_ordered: bool = in_order(nodes)
+	let root: u64 = 0
+	for i: u64 in 0..input.len {
+		let color: u32 = WHITE
+		if !is_ordered { root = 0 }
+		while root < total {
+			let start: u64 = nodes[urlast.tree.NODE * root + 1].to_u64()
+			let end: u64 = nodes[urlast.tree.NODE * root + 2].to_u64()
+			if i >= start && i < end {
+				color = color_of(urlast.tree.expression(nodes, root))
+				break
+			}
+			// The next root with text can only hold a later unit.
+			if is_ordered && start < end && i < start { break }
+			root = urlast.tree.after(nodes, root)
+		}
+		paint(mut out, mut p, color)
+		put(mut out, mut p, input[i])
+		paint(mut out, mut p, RESET)
+	}
+}
+
+/// Writes the table of the nodes and the colored input. `stack` has a word for each node. Returns the units needed.
+pub fn table(nodes: [u32], input: [u16], mut stack: [u32], mut out: [u16]) -> u32 {
+	let total: u64 = urlast.tree.count(nodes)
+	let widths: [u64; 7] = [0u64; 7]
+	let line: u64 = 2 * (COLUMNS - 1)
+	let open: u64 = 0
+	for k: u64 in 0..COLUMNS { widths[k] = HEADERS[k].len }
+	for i: u64 in 0..total {
+		let r = row(nodes, i, descend(nodes, i, mut stack, mut open))
+		for k: u64 in 0..COLUMNS { widths[k] = std.num.max(widths[k], cell_width(input, r, k)) }
+	}
+	let p = Pen {}
+	for k: u64 in 0..COLUMNS {
+		if k > 0 { repeat(mut out, mut p, SPACE, 2) }
+		ascii(mut out, mut p, HEADERS[k])
+		repeat(mut out, mut p, SPACE, widths[k] - HEADERS[k].len)
+		line += widths[k]
+	}
+	put(mut out, mut p, NEWLINE)
+	repeat(mut out, mut p, 45, line)
+	open = 0
+	for i: u64 in 0..total {
+		let r = row(nodes, i, descend(nodes, i, mut stack, mut open))
+		put(mut out, mut p, NEWLINE)
+		for k: u64 in 0..COLUMNS {
+			if k > 0 { repeat(mut out, mut p, SPACE, 2) }
+			cell(input, r, k, mut out, mut p)
+			repeat(mut out, mut p, SPACE, widths[k] - cell_width(input, r, k))
+		}
+	}
+	ascii(mut out, mut p, b"\n\nPath: ")
+	colored(nodes, input, mut out, mut p)
+	p.at.to_u32()
+}
+
+/// Writes errors. A record is 4 words: units of the code and of the message, start, end; `texts` holds the codes and the messages.
+/// `is_colored`: with the input and a mark below the place, else one plain line. Returns the units needed.
+pub fn errors(records: [u32], texts: [u16], input: [u16], is_colored: bool, mut out: [u16]) -> u32 {
+	let p = Pen {}
+	if records.len == 0 { ascii(mut out, mut p, b"No errors found.") }
+	let from: u64 = 0
+	for i: u64 in 0..records.len / 4 {
+		let code_end: u64 = from + records[4 * i].to_u64()
+		let end: u64 = code_end + records[4 * i + 1].to_u64()
+		let start: u32 = records[4 * i + 2]
+		let stop: u32 = records[4 * i + 3]
+		if i > 0 { ascii(mut out, mut p, b"\n\n") }
+		if is_colored {
+			paint(mut out, mut p, RED)
+			ascii(mut out, mut p, b"Error [")
+		} else {
+			ascii(mut out, mut p, b"ErrorLog [")
+		}
+		units(mut out, mut p, texts[from..code_end])
+		put(mut out, mut p, 93)
+		if is_colored {
+			ascii(mut out, mut p, b" at col ")
+			decimal(mut out, mut p, start)
+		}
+		ascii(mut out, mut p, b": ")
+		units(mut out, mut p, texts[code_end..end])
+		if is_colored {
+			put(mut out, mut p, NEWLINE)
+			units(mut out, mut p, input)
+			put(mut out, mut p, NEWLINE)
+			repeat(mut out, mut p, SPACE, start.to_u64())
+			repeat(mut out, mut p, 94, if stop > start { (stop - start).to_u64() } else { 1 })
+			paint(mut out, mut p, RESET)
+		}
+		from = end
+	}
+	p.at.to_u32()
+}

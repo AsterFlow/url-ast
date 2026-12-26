@@ -12,7 +12,7 @@ export async function runSuite(
   config: SuiteConfig,
   register: (bench: Bench) => void,
 ): Promise<SuiteReport> {
-  const bench = new Bench({ time: config.durationMs ?? 500, warmup: config.warmup ?? true });
+  const bench = new Bench({ time: config.durationMs ?? 500, warmup: config.warmup ?? true, throws: true });
   register(bench);
   await bench.run();
 

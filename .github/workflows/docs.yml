@@ -1,0 +1,81 @@
+name: Documentation
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build site
+    runs-on: ubuntu-24.04 # The same engine build as ci.yml
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Blood
+        env:
+          BLOOD_VERSION: 0.0.23
+          BLOOD_SHA256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+        run: |
+          ARCHIVE="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 -o "$ARCHIVE" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $ARCHIVE" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Install clang and lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: Build the engine and bundles for the playground
+        run: bun run build
+
+      - name: Install site dependencies
+        working-directory: docs
+        run: bun install --frozen-lockfile
+
+      - name: Build site
+        working-directory: docs
+        env:
+          DOCS_RELEASE: ${{ github.ref == 'refs/heads/main' && '1' || '0' }} # A release needs the final docs/data/numbers.json
+        run: bun run build
+
+      - name: Upload site
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/.vitepress/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages # Its deployment branches (Settings > Environments) must include main
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v5

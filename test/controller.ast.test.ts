@@ -1,6 +1,6 @@
 import { expect, describe, it } from 'bun:test'
-import { AST } from '../src/controllers/AST'
-import { ContentTypes, InternalExpression } from '../src/types/node'
+import { AST } from '../src'
+import { ContentTypes, InternalExpression } from '../src'
 
 describe('Controller: AST', () => {
   it('should return the correct node when using getNode by index', () => {

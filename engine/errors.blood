@@ -1,0 +1,220 @@
+/// Codes and texts of every error.
+namespace urlast.errors
+
+pub const MAX_ERRORS: u64 = 64
+
+/// An error list that starts at word `at`.
+pub struct Log { pub at: u64, pub count: u64 = 0 }
+
+/// What went wrong. The comment names the texts of the message.
+@derive(Copy, Eq)
+pub enum Kind {
+	None
+	TooLong
+	AfterCatchAll
+	Slashes
+	Token // the token, its name
+	ColonPattern // the declaration, its name
+	BracketPattern // the declaration, its name
+	NoName
+	NameDelimiter // the name
+	Unclosed
+	NotDouble
+	Dots
+	EmptyCatchAll
+	EmptyBracket
+	Spaces
+	NoBracketName
+	OptionalCatchAll // the name
+	BracketDelimiter // the name
+	CatchAllType
+	Suffix // the suffix, the declaration, the opening and the closing bracket
+	Mixed // the misplaced text
+	EmptyQuery // opening, name, closing
+	QuerySlash
+	QueryMark
+	QueryColon
+	QueryName
+	EmptyType
+	UnclosedEnum
+	AfterEnum // the annotation
+	NoParameters // the annotation
+	UnknownType // the annotation
+	VariableEscape
+	KeyEscape
+	ValueEscape
+	Duplicate // the name
+	Boolean // the value
+	Number // the value
+	NoValues
+	EmptyItem
+	Item // the value
+	Missing // the name
+}
+
+const HEX: [u8; 16] = b"0123456789abcdef"
+
+priv fn escape(mut text: [u8], mut c: urlast.text.Cursor, high: u8, low: u8) {
+	urlast.text.append(mut text, mut c, b"\\u")
+	urlast.text.put(mut text, mut c, HEX[(high >> 4).to_u64()])
+	urlast.text.put(mut text, mut c, HEX[(high & 15).to_u64()])
+	urlast.text.put(mut text, mut c, HEX[(low >> 4).to_u64()])
+	urlast.text.put(mut text, mut c, HEX[(low & 15).to_u64()])
+}
+
+/// Adds `s` to a message. Control characters and line separators are written as `\uXXXX`.
+pub fn say(mut text: [u8], mut c: urlast.text.Cursor, s: [u8]) {
+	let i: u64 = 0
+	while i < s.len {
+		let byte: u8 = s[i]
+		i += 1
+		if byte < 32 || byte == 127 { escape(mut text, mut c, 0, byte); continue }
+		if byte == 0xC2u8 && i < s.len && s[i] < 0xA0u8 { escape(mut text, mut c, 0, s[i]); i += 1; continue }
+		if byte == 0xE2u8 && i + 1 < s.len && s[i] == 0x80u8 && (s[i + 1] == 0xA8u8 || s[i + 1] == 0xA9u8) {
+			escape(mut text, mut c, 0x20, s[i + 1] - 0x80u8)
+			i += 2
+			continue
+		}
+		urlast.text.put(mut text, mut c, byte)
+	}
+}
+
+priv fn code_of(kind: Kind) -> [u8] {
+	match kind {
+		.TooLong => b"E_INPUT_TOO_LONG",
+		.Slashes => b"E_CONSECUTIVE_SLASHES",
+		.Dots => b"E_INVALID_CATCH_ALL",
+		.Duplicate => b"E_DUPLICATE_PARAM",
+		.VariableEscape | .KeyEscape | .ValueEscape => b"E_DECODE_URI",
+		.Boolean => b"E_CAST_BOOLEAN",
+		.Number => b"E_CAST_NUMBER",
+		.NoValues | .EmptyItem | .Item => b"E_CAST_ENUM",
+		.Missing => b"E_MISSING_PARAM",
+		_ => b"E_INVALID_SYNTAX",
+	}
+}
+
+/// `\x01` to `\x04` stand for the texts of the message.
+priv fn message_of(kind: Kind) -> [u8] {
+	match kind {
+		.None => b"",
+		.TooLong => b"The input is longer than 65535 characters and has no node tree.",
+		.AfterCatchAll => b"Unexpected route segment. No further path segments are allowed after a catch-all segment.",
+		.Slashes => b"Consecutive slashes are not allowed in the path.",
+		.Token => b"Unexpected token '\x01'. A path segment or variable cannot be followed by '\x02'.",
+		.ColonPattern => b"Patterns are not supported in '\x01'. Declare a type instead, such as ':\x02.number' or ':\x02.enum[a,b]'.",
+		.BracketPattern => b"Patterns are not supported in '\x01'. Declare a type instead, such as '[\x02.number]' or '[\x02.enum[a,b]]'.",
+		.NoName => b"Expected a parameter name after ':'.",
+		.NameDelimiter => b"Unexpected delimiter in parameter name '\x01'.",
+		.Unclosed => b"Unclosed '['. Expected a closing bracket.",
+		.NotDouble => b"Expected ']]' to close the optional bracket segment.",
+		.Dots => b"Invalid catch-all syntax. Expected '...' but found an incomplete sequence.",
+		.EmptyCatchAll => b"Empty catch-all segment. Expected a parameter name after '...'.",
+		.EmptyBracket => b"Empty bracket segment. Expected a parameter name.",
+		.Spaces => b"Bracket segment cannot contain surrounding spaces.",
+		.NoBracketName => b"Bracket segment needs a name before the type.",
+		.OptionalCatchAll => b"An optional catch-all segment is written '[[...\x01]]'.",
+		.BracketDelimiter => b"Unexpected delimiter in bracket segment '\x01'.",
+		.CatchAllType => b"Catch-all segments cannot have a type annotation or a default value.",
+		.Suffix => b"Unexpected '\x01' after a bracket segment. The type goes inside the brackets: '\x03\x02\x01\x04'.",
+		.Mixed => b"Unexpected '\x01' inside a segment. A segment is static text or one declaration.",
+		.EmptyQuery => b"Unexpected '?' after a parameter. An optional parameter is written '\x01\x02\x03'.",
+		.QuerySlash => b"Unexpected token '/'. A search parameter cannot be followed by 'Slash'.",
+		.QueryMark => b"Unexpected token '?'. A search parameter cannot be followed by 'Query'.",
+		.QueryColon => b"A search parameter cannot be followed by a variable (':'). Use '.' to define a type or value.",
+		.QueryName => b"Expected a search parameter name.",
+		.EmptyType => b"Expected a type after '.'. Allowed: string, number, boolean, array, enum[...].",
+		.UnclosedEnum => b"Unclosed '[' in enum type annotation.",
+		.AfterEnum => b"Unexpected text after the enum list in '\x01'.",
+		.NoParameters => b"Type '\x01' does not accept parameters.",
+		.UnknownType => b"Unknown type annotation '\x01'. Allowed: string, number, boolean, array, enum[...].",
+		.VariableEscape => b"Failed to decode URI component for a variable.",
+		.KeyEscape => b"Failed to decode URI component for a search parameter.",
+		.ValueEscape => b"Failed to decode URI component for a search parameter value.",
+		.Duplicate => b"Duplicate parameter name found: \"\x01\".",
+		.Boolean => b"Invalid boolean value: \"\x01\". Expected 'true', 'false', '1', or '0'.",
+		.Number => b"Invalid numeric value: \"\x01\".",
+		.NoValues => b"No values are allowed for this enum (declaration is enum[]).",
+		.EmptyItem => b"Empty segment is not allowed. Allowed: ",
+		.Item => b"Value \"\x01\" is not allowed. Allowed: ",
+		.Missing => b"Missing value for the parameter \"\x01\". Declare it as '~\x01' to make it optional.",
+	}
+}
+
+/// Adds a part of the text answer itself, one character at a time because the answer is being written.
+priv fn say_again(mut text: [u8], mut c: urlast.text.Cursor, own: urlast.text.Range) {
+	let i: u64 = own.start
+	while i < own.end {
+		let part: [u8; 4] = [0u8; 4]
+		let len: u64 = 0
+		loop {
+			part[len] = text[i]
+			len += 1
+			i += 1
+			if i == own.end || len == 4 || (text[i] & 0xC0u8) != 0x80u8 { break }
+		}
+		say(mut text, mut c, part[0..len])
+	}
+}
+
+/// Starts an error record. False when the list is full.
+priv fn begin(mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut log: Log, kind: Kind, start: u64, end: u64) -> bool {
+	if log.count == MAX_ERRORS { return false }
+	let at: u64 = log.at + 8 * log.count
+	log.count += 1
+	out[at] = c.units.to_u32()
+	urlast.text.append(mut text, mut c, code_of(kind))
+	out[at + 1] = c.units.to_u32()
+	out[at + 2] = c.units.to_u32()
+	out[at + 4] = start.to_u32()
+	out[at + 5] = end.to_u32()
+	out[at + 6] = 0
+	out[at + 7] = 0
+	true
+}
+
+/// Adds the error `kind` at `start..end`. `quotes` are the texts of the message; `own` is a first text that lies in the answer.
+pub fn report(mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut log: Log, kind: Kind, start: u64, end: u64, q1: [u8], q2: [u8], q3: [u8], q4: [u8], own: urlast.text.Range) -> bool {
+	if !begin(mut out, mut text, mut c, mut log, kind, start, end) { return false }
+	let message: [u8] = message_of(kind)
+	for i: u64 in 0..message.len {
+		let byte: u8 = message[i]
+		if byte == 1 { say(mut text, mut c, q1); say_again(mut text, mut c, own) }
+		else if byte == 2 { say(mut text, mut c, q2) }
+		else if byte == 3 { say(mut text, mut c, q3) }
+		else if byte == 4 { say(mut text, mut c, q4) }
+		else { urlast.text.put(mut text, mut c, byte) }
+	}
+	out[log.at + 8 * log.count - 5] = c.units.to_u32()
+	true
+}
+
+/// Adds an error without quotes.
+pub fn plain(mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut log: Log, kind: Kind, start: u64, end: u64) {
+	let _ = report(mut out, mut text, mut c, mut log, kind, start, end, b"", b"", b"", b"", urlast.text.Range { start: 0, end: 0 })
+}
+
+/// Adds an error that quotes `q1` and `q2`.
+pub fn quoting(mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut log: Log, kind: Kind, start: u64, end: u64, q1: [u8], q2: [u8]) {
+	let _ = report(mut out, mut text, mut c, mut log, kind, start, end, q1, q2, b"", b"", urlast.text.Range { start: 0, end: 0 })
+}
+
+/// Ends the last message with the allowed values of an enum: `variants` holds byte ranges of `pool`.
+pub fn allowed(mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, log: Log, pool: [u8], variants: [u32]) {
+	for k: u64 in 0..variants.len / 2 {
+		if k > 0 { urlast.text.append(mut text, mut c, b", ") }
+		urlast.text.append(mut text, mut c, b"\"")
+		say(mut text, mut c, pool[variants[2 * k].to_u64()..variants[2 * k + 1].to_u64()])
+		urlast.text.append(mut text, mut c, b"\"")
+	}
+	urlast.text.append(mut text, mut c, b".")
+	out[log.at + 8 * log.count - 5] = c.units.to_u32()
+}
+
+/// Names the parameter of the last error.
+pub fn name(mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, log: Log, param: [u8]) {
+	let at: u64 = log.at + 8 * log.count - 2
+	out[at] = c.units.to_u32()
+	urlast.text.append(mut text, mut c, param)
+	out[at + 1] = c.units.to_u32()
+}

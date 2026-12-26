@@ -1,0 +1,95 @@
+/// Conversion of a value into its declared type.
+namespace urlast.cast
+
+/// Types of a declaration besides `answer.TEXT`, `answer.NUMBER` and `answer.BOOLEAN`, which are also kinds of a record.
+pub const ARRAY: u32 = 3
+pub const ENUM: u32 = 4
+
+/// Why a value was refused, and the part of it that the message quotes.
+@derive(Copy)
+pub struct Refusal { pub kind: urlast.errors.Kind, pub from: u64 = 0, pub to: u64 = 0 }
+
+const FINE: Refusal = Refusal { kind: .None }
+
+@overflow(wrap)
+priv fn units(b: [u8]) -> u64 {
+	let n: u64 = 0
+	for i: u64 in 0..b.len { n += urlast.text.width(b[i]) }
+	n
+}
+
+priv fn is_word(v: [u8], word: [u8]) -> bool {
+	if v.len != word.len { return false }
+	for i: u64 in 0..v.len {
+		let c: u8 = v[i]
+		if c >= 'A' && c <= 'Z' { c = c + 32 }
+		if c != word[i] { return false }
+	}
+	true
+}
+
+priv fn boolean(v: [u8], mut out: [u32], mut at: u64, head: u32) -> Refusal {
+	let yes: bool = is_word(v, b"true") || is_word(v, b"1")
+	if !yes && !is_word(v, b"false") && !is_word(v, b"0") { return Refusal { kind: .Boolean, to: v.len } }
+	urlast.answer.record(mut out, mut at, head | urlast.answer.BOOLEAN, if yes { 1 } else { 0 }, 0, 0)
+	FINE
+}
+
+/// Writes the parts of `v` between commas. `base`: offset of `v` in its source, counted in units when the source is not the input.
+priv fn list(v: [u8], pool: [u8], variants: [u32], is_enum: bool, base: u64, mut out: [u32], mut at: u64, head: u32) -> Refusal {
+	let in_input: bool = (head & 240) == urlast.answer.INPUT
+	let first: u64 = at
+	let count: u64 = 0
+	let write: u64 = at + 4
+	let start: u64 = 0
+	// The bytes of `v` before `done` are `offset` long in the source.
+	let done: u64 = 0
+	let offset: u64 = base
+	loop {
+		let end: u64 = urlast.text.find(v, start, v.len, ',')
+		let part = urlast.text.Range { start: start, end: end }
+		if is_enum {
+			part = urlast.text.trimmed(v, start, end)
+			if variants.len == 0 {
+				if part.end > part.start { return Refusal { kind: .NoValues } }
+			} else {
+				if part.end == part.start { return Refusal { kind: .EmptyItem } }
+				let k: u64 = 0
+				let text = v[part.start..part.end]
+				while k < variants.len && !urlast.text.same(text, pool[variants[k].to_u64()..variants[k + 1].to_u64()]) { k += 2 }
+				if k >= variants.len { return Refusal { kind: .Item, from: part.start, to: part.end } }
+			}
+		}
+		if !is_enum || variants.len > 0 {
+			offset += if in_input { part.start - done } else { units(v[done..part.start]) }
+			out[write] = offset.to_u32()
+			offset += if in_input { part.end - part.start } else { units(v[part.start..part.end]) }
+			out[write + 1] = offset.to_u32()
+			done = part.end
+			write += 2
+			count += 1
+		}
+		if end == v.len { break }
+		start = end + 1
+	}
+	urlast.answer.record(mut out, mut at, head | urlast.answer.ITEMS, count.to_u32(), 0, 0)
+	at = first + 4 + urlast.answer.rows(count)
+	FINE
+}
+
+/// Writes the record of `v` as `kind`. `head` holds the source and the declaration; `variants`: byte ranges of `pool`.
+pub fn value(v: [u8], kind: u32, pool: [u8], variants: [u32], base: u64, mut out: [u32], mut at: u64, head: u32) -> Refusal {
+	if kind == urlast.answer.NUMBER {
+		let r = urlast.text.trimmed(v, 0, v.len)
+		let number: f64 = 0.0
+		if !urlast.number.parse(v[r.start..r.end], mut number) { return Refusal { kind: .Number, to: v.len } }
+		let bits: u64 = number.to_bits()
+		urlast.answer.record(mut out, mut at, head | urlast.answer.NUMBER, 0, bits.to_u32(), (bits >> 32).to_u32())
+		return FINE
+	}
+	if kind == urlast.answer.BOOLEAN { return boolean(v, mut out, mut at, head) }
+	if kind == ARRAY || kind == ENUM { return list(v, pool, variants, kind == ENUM, base, mut out, mut at, head) }
+	let length: u64 = if (head & 240) == urlast.answer.INPUT { v.len } else { units(v) }
+	urlast.answer.record(mut out, mut at, head | urlast.answer.TEXT, 0, base.to_u32(), (base + length).to_u32())
+	FINE
+}

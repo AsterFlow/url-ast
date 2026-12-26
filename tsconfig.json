@@ -10,9 +10,6 @@
 
     // Bundler mode
     "moduleResolution": "bundler",
-    "paths": {
-      "wasm/*": ["./dist/wasm/*"]
-    },
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "noEmit": true,
@@ -33,5 +30,5 @@
 
     "types": ["bun"]
   },
-  "include": ["examples", "src", "test", "build.ts", "publish.ts"],
+  "include": ["src", "test", "build.ts", "publish.ts"],
 }

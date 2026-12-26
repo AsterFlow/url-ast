@@ -1,0 +1,224 @@
+/// Characters, scanning, percent decoding and the text answer.
+namespace urlast.text
+
+pub const SLASH: u8 = 1
+pub const QUERY: u8 = 2
+pub const HASH: u8 = 4
+pub const AMP: u8 = 8
+pub const EQUALS: u8 = 16
+pub const PERCENT: u8 = 32
+
+priv fn class_of(c: u8) -> u8 {
+	if c == '/' { return SLASH }
+	if c == '?' { return QUERY }
+	if c == '#' { return HASH }
+	if c == '&' { return AMP }
+	if c == '=' { return EQUALS }
+	if c == '%' { return PERCENT }
+	0
+}
+priv fn class_table() -> [u8; 256] {
+	let t: [u8; 256] = [0u8; 256]
+	for i: u64 in 0..256 { t[i] = class_of(i.to_u8()) }
+	t
+}
+const CLASS: [u8; 256] = class_table()
+
+/// Position in a URL, and the classes met since `seen` was last cleared.
+pub struct Scan { pub i: u64 = 0, pub seen: u8 = 0 }
+
+/// Bits 7 of the zero bytes of `x`. A byte above a zero byte may be marked too; no zero byte is missed.
+@inline(always)
+@overflow(wrap)
+priv fn zeros(x: u64) -> u64 { (x - 0x0101_0101_0101_0101) & ~x & 0x8080_8080_8080_8080 }
+
+/// Marks the bytes that may have a class of `want` or be `%`. `#`, `%` and `&` lie in 0x20..0x27; `/` and `?` differ in one bit.
+@inline(always)
+@overflow(wrap)
+priv fn marks(x: u64, want: u8) -> u64 {
+	let low: u64 = zeros((x & 0xF8F8_F8F8_F8F8_F8F8) ^ 0x2020_2020_2020_2020)
+	if (want & SLASH) != 0 { return low | zeros((x | 0x1010_1010_1010_1010) ^ 0x3F3F_3F3F_3F3F_3F3F) }
+	if (want & QUERY) != 0 { return low | zeros(x ^ 0x3F3F_3F3F_3F3F_3F3F) }
+	if (want & EQUALS) != 0 { return low | zeros(x ^ 0x3D3D_3D3D_3D3D_3D3D) }
+	low
+}
+
+/// Moves to the next byte whose class is in `want`, or to `n`. Of the classes before it, `seen` always gets `PERCENT`.
+/// `b` may be longer than `n`: words of 8 bytes are read while they fit in it.
+@inline(always)
+@overflow(wrap)
+pub fn skip(b: [u8], n: u64, mut s: Scan, want: u8) {
+	let i: u64 = s.i
+	let seen: u8 = s.seen
+	let is_found: bool = false
+	while !is_found && i < n && i + 8 <= b.len {
+		let m: u64 = marks(std.bytes.load_u64_le(b, i), want)
+		while m != 0 {
+			let at: u64 = i + (m.trailing_zeros() >> 3)
+			if at >= n { break }
+			let k: u8 = CLASS[b[at]]
+			if (k & want) != 0 { i = at; is_found = true; break }
+			seen = seen | k
+			m = m & (m - 1)
+		}
+		if !is_found { i += 8 }
+	}
+	while !is_found && i < n {
+		let k: u8 = CLASS[b[i]]
+		if (k & want) != 0 { break }
+		seen = seen | k
+		i += 1
+	}
+	s.i = std.num.min(i, n)
+	s.seen = seen
+}
+
+/// First index of `c` in `from..to`, or `to`.
+@overflow(wrap)
+pub fn find(b: [u8], from: u64, to: u64, c: u8) -> u64 {
+	let i: u64 = from
+	while i < to && b[i] != c { i += 1 }
+	i
+}
+
+@derive(Copy)
+pub struct Range { pub start: u64, pub end: u64 }
+
+/// Byte length of the Unicode White_Space character at `i`, or 0.
+pub fn space_at(b: [u8], i: u64) -> u64 {
+	let c: u8 = b[i]
+	if c == 32 || (c >= 9 && c <= 13) { return 1 }
+	if c < 0xC2u8 { return 0 }
+	if c == 0xC2u8 && i + 1 < b.len && (b[i + 1] == 0x85u8 || b[i + 1] == 0xA0u8) { return 2 }
+	if i + 2 >= b.len { return 0 }
+	let d: u8 = b[i + 1]
+	let e: u8 = b[i + 2]
+	if c == 0xE1u8 && d == 0x9Au8 && e == 0x80u8 { return 3 }
+	if c == 0xE2u8 && d == 0x80u8 && (e <= 0x8Au8 || e == 0xA8u8 || e == 0xA9u8 || e == 0xAFu8) { return 3 }
+	if c == 0xE2u8 && d == 0x81u8 && e == 0x9Fu8 { return 3 }
+	if c == 0xE3u8 && d == 0x80u8 && e == 0x80u8 { return 3 }
+	0
+}
+
+/// `b[from..to]` without Unicode White_Space at both ends.
+pub fn trimmed(b: [u8], from: u64, to: u64) -> Range {
+	let v = b[from..to]
+	let start: u64 = 0
+	while start < v.len {
+		let n: u64 = space_at(v, start)
+		if n == 0 { break }
+		start += n
+	}
+	let end: u64 = start
+	let i: u64 = start
+	while i < v.len {
+		let n: u64 = space_at(v, i)
+		if n == 0 { i += 1; end = i } else { i += n }
+	}
+	Range { start: from + start, end: from + end }
+}
+
+/// Bytes written to the text answer, and their length as a JS string.
+@derive(Copy)
+pub struct Cursor { pub at: u64 = 0, pub units: u64 = 0 }
+
+/// UTF-16 units that end with byte `c`: 2 for the first byte of a character of 4 bytes, 0 inside a character.
+@inline(always)
+@overflow(wrap)
+pub fn width(c: u8) -> u64 {
+	if c < 0x80u8 { return 1 }
+	if c < 0xC0u8 { return 0 }
+	if c < 0xF0u8 { 1 } else { 2 }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn put(mut text: [u8], mut c: Cursor, byte: u8) {
+	text[c.at] = byte
+	c.at += 1
+	c.units += width(byte)
+}
+
+pub fn append(mut text: [u8], mut c: Cursor, s: [u8]) {
+	for i: u64 in 0..s.len { put(mut text, mut c, s[i]) }
+}
+
+/// Value of a hex digit, or 255.
+priv fn hex(c: u8) -> u8 {
+	if c >= '0' && c <= '9' { return c - '0' }
+	let l: u8 = c | 32u8
+	if l >= 'a' && l <= 'f' { return l - 'a' + 10 }
+	255
+}
+
+/// Strict UTF-8: no overlong form, no surrogate, nothing above U+10FFFF, nothing truncated.
+priv fn is_utf8(b: [u8]) -> bool {
+	let i: u64 = 0
+	while i < b.len {
+		let c: u8 = b[i]
+		i += 1
+		if c < 0x80u8 { continue }
+		let more: u64 = 1
+		let low: u8 = 0x80u8
+		let high: u8 = 0xBFu8
+		if c < 0xC2u8 || c > 0xF4u8 { return false }
+		if c >= 0xF0u8 {
+			more = 3
+			if c == 0xF0u8 { low = 0x90u8 }
+			if c == 0xF4u8 { high = 0x8Fu8 }
+		} else if c >= 0xE0u8 {
+			more = 2
+			if c == 0xE0u8 { low = 0xA0u8 }
+			if c == 0xEDu8 { high = 0x9Fu8 }
+		}
+		if i + more > b.len || b[i] < low || b[i] > high { return false }
+		for k: u64 in i + 1..i + more { if (b[k] & 0xC0u8) != 0x80u8 { return false } }
+		i += more
+	}
+	true
+}
+
+/// Writes `b[from..to]` percent-decoded. False, with nothing written, when an escape is malformed or the result is not UTF-8.
+@overflow(wrap)
+pub fn decode(b: [u8], from: u64, to: u64, mut text: [u8], mut c: Cursor) -> bool {
+	let wide: bool = false
+	let at: u64 = c.at
+	let units: u64 = c.units
+	let i: u64 = from
+	while i < to {
+		let byte: u8 = b[i]
+		i += 1
+		if byte == '%' {
+			if i + 1 >= to { return false }
+			let high: u8 = hex(b[i])
+			let low: u8 = hex(b[i + 1])
+			if high == 255 || low == 255 { return false }
+			byte = (high << 4) | low
+			if byte >= 0x80u8 { wide = true }
+			i += 2
+		}
+		text[at] = byte
+		at += 1
+		units += width(byte)
+	}
+	if wide && !is_utf8(text[c.at..at]) { return false }
+	c.at = at
+	c.units = units
+	true
+}
+
+/// As `decode`, but a malformed text is written as it is.
+pub fn decode_or_raw(b: [u8], from: u64, to: u64, mut text: [u8], mut c: Cursor) {
+	if !decode(b, from, to, mut text, mut c) { append(mut text, mut c, b[from..to]) }
+}
+
+@overflow(wrap)
+pub fn same(a: [u8], b: [u8]) -> bool {
+	if a.len != b.len { return false }
+	let i: u64 = 0
+	while i < a.len {
+		if a[i] != b[i] { return false }
+		i += 1
+	}
+	true
+}

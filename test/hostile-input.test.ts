@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'bun:test'
-import { initSync } from 'wasm/wasm'
 import { Analyze, AST, ErrorLog, parse } from '../src'
-import { runEngine } from '../src/wasmBridge'
+import { engineMemory, guard } from '../src/bridge'
 
 const HEADER_LIMIT = 16 * 1024
 /** Raise with `FUZZ_ITERATIONS=1000000 bun test hostile-input` for a long run. */
@@ -157,11 +156,25 @@ describe('Hostile input', () => {
 
 describe('Engine restart', () => {
   it('replaces an instance with corrupted memory, and the next call works', () => {
-    const { memory } = initSync({ module: new Uint8Array() })
-    new Uint8Array(memory.buffer).fill(0xff)
+    new Uint8Array(engineMemory().buffer).fill(0xff)
 
     expect(() => new Analyze('/users/1/x', template).getParams()).toThrow('was restarted')
     expectHealthy()
+  })
+
+  it('answers with a template that was compiled before the restart', () => {
+    const typed = new Analyze('/users/:id.number?~tag.array')
+    const read = () => {
+      const request = new Analyze('/users/42?tag=a,b', typed)
+      return [request.getParams(), request.getSearchParams()]
+    }
+    const pending = new Analyze('/users/7', typed)
+    expect(read()).toEqual([{ id: 42 }, { tag: ['a', 'b'] }])
+    expect(pending.getParams()).toEqual({ id: 7 })
+    new Uint8Array(engineMemory().buffer).fill(0xff)
+    expect(() => new Analyze('/users/8', typed).getParams()).toThrow('was restarted')
+    expect(read()).toEqual([{ id: 42 }, { tag: ['a', 'b'] }])
+    expect(pending.getParams()).toEqual({ id: 7 })
   })
 
   it('keeps the trap as the cause and leaves other errors alone', () => {
@@ -169,12 +182,12 @@ describe('Engine restart', () => {
     const failure = new TypeError('not a trap')
     let caught: unknown
     try {
-      runEngine(() => { throw trap })
+      guard(() => { throw trap })
     } catch (error) {
       caught = error
     }
     expect((caught as Error).cause).toBe(trap)
-    expect(() => runEngine(() => { throw failure })).toThrow(failure)
+    expect(() => guard(() => { throw failure })).toThrow(failure)
     expectHealthy()
   })
 })

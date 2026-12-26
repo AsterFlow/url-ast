@@ -1,6 +1,6 @@
 import { build, gzipSync, spawn } from 'bun'
 import { generateDtsBundle } from 'dts-bundle-generator'
-import { existsSync, } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { bundleNodeEntry } from './scripts/bundle'
@@ -11,10 +11,7 @@ async function cleanDistDirectory(directoryPath: string): Promise<void> {
   }
 }
 
-/**
- * Builds the Rust/WASM component of the distribution into `dist/wasm`.
- * Must run after the dist clean and before bundling so the glue resolves.
- */
+/** Builds the engine into `dist/wasm`. Must run after the dist clean and before the bundles that embed it. */
 async function buildWasm(): Promise<void> {
   const proc = spawn(['bash', 'scripts/build-wasm.sh'], {
     stdout: 'inherit',
@@ -27,26 +24,20 @@ async function buildWasm(): Promise<void> {
 }
 
 /**
- * Retargets the wasm-bindgen glue's default init path in the browser bundle from
- * `new URL('wasm_bg.wasm', import.meta.url)` to the shared binary in `dist/wasm`.
+ * Makes the default engine location of the browser bundle the shared binary in `dist/wasm`.
  *
- * Bundlers (webpack/Turbopack) resolve that `new URL(...)` statically relative to
- * the bundle, so the referenced file must exist on disk. Pointing it at the single
- * `dist/wasm/wasm_bg.wasm` keeps the browser bundle lightweight — no duplicated
- * binary beside it.
+ * Bundlers (webpack/Turbopack) resolve `new URL(..., import.meta.url)` statically relative to the
+ * bundle, while the sources name the file relative to `src/`.
  */
 async function pointBrowserBundleAtSharedWasm(bundlePath: string): Promise<void> {
   const source = await readFile(bundlePath, 'utf-8')
-  const pattern = /new URL\((["'])wasm_bg\.wasm\1,\s*import\.meta\.url\)/g
-  const patched = source.replace(pattern, 'new URL($1../wasm/wasm_bg.wasm$1, import.meta.url)')
+  const pattern = /new URL\((["'`])[^"'`]*wasm_bg\.wasm\1,\s*import\.meta\.url\)/g
 
-  if (patched === source) {
-    throw new Error(
-      'Could not retarget the wasm path in dist/browser/browser.js; the wasm-bindgen glue output may have changed.'
-    )
+  if (!pattern.test(source)) {
+    throw new Error('dist/browser/browser.js has no `new URL(\'...wasm_bg.wasm\', import.meta.url)` to point at dist/wasm.')
   }
 
-  await writeFile(bundlePath, patched)
+  await writeFile(bundlePath, source.replace(pattern, 'new URL($1../wasm/wasm_bg.wasm$1, import.meta.url)'))
 }
 
 async function writePackageJson(directoryPath: string, moduleType: 'commonjs' | 'module'): Promise<void> {
@@ -76,7 +67,7 @@ async function generateTypes(sourceFilePath: string, outputDirectory: string): P
   const currentWorkingDirectory = process.cwd()
   await cleanDistDirectory('dist')
 
-  // 1. Build the WASM component into dist/wasm (glue gets inlined below).
+  // 1. Build the engine into dist/wasm.
   await buildWasm()
 
   // 2. Bundle the TypeScript bridge into ESM, CJS and type declarations.

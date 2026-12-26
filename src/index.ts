@@ -1,16 +1,51 @@
-import './initWasmSync'
+import { readFileSync } from 'node:fs'
+import { load, start } from './bridge'
+import type { WasmInput } from './types/engine'
 
-export { initWasm, type WasmInput } from './initWasm'
-export { isWasmAvailable } from './wasmState'
+export { isWasmAvailable } from './bridge'
+export type { WasmInput } from './types/engine'
 
-export { parse, parseAndAnalyze } from './parse'
-
-export * from './controllers/AST'
-export * from './controllers/Node'
-export * from './controllers/Error'
-export * from './controllers/Analyze'
+export { Template, parseUrl, parse, parseAndAnalyze, Analyze, AST, ErrorLog, Node } from './api'
 
 export * from './types/ast'
 export * from './types/node'
 export * from './types/parser'
 export * from './types/analyze'
+
+/** `wasm_bg.wasm` in base64, written into the published bundle by `scripts/bundle.ts`. */
+declare const URL_AST_ENGINE: string | undefined
+
+/** The engine inside the bundle, or the output of `bun run build:wasm` when the sources run directly. */
+function readEngine(): Uint8Array<ArrayBuffer> {
+  return typeof URL_AST_ENGINE === 'string'
+    ? Buffer.from(URL_AST_ENGINE, 'base64')
+    : new Uint8Array(readFileSync(new URL('../dist/wasm/wasm_bg.wasm', import.meta.url)))
+}
+
+/**
+ * Asynchronously initialises the engine for environments without
+ * synchronous filesystem access (browsers, edge runtimes).
+ *
+ * Pass the location or bytes of `wasm_bg.wasm`:
+ * - a URL the runtime can `fetch` (in Vite, a `?url` import),
+ * - a `Response`, the bytes, or a compiled `WebAssembly.Module`.
+ *
+ * With no argument it takes the engine inside the Node entry. The browser entry defaults to the `dist/wasm/wasm_bg.wasm` of the package,
+ * which bundlers and servers find from the place of this file.
+ *
+ * Must be awaited before using `Template`, `Analyze`, `AST`, `parse` or `parseAndAnalyze`.
+ * Safe to call repeatedly — subsequent calls resolve immediately.
+ *
+ * @example
+ * ```ts
+ * import { initWasm, Template } from 'url-ast/browser'
+ *
+ * await initWasm('/assets/wasm_bg.wasm')
+ * new Template('/users/:id.number')
+ * ```
+ */
+export async function initWasm(input?: WasmInput): Promise<boolean> {
+  return load(input ?? readEngine())
+}
+
+start(readEngine)

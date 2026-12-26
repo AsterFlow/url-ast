@@ -1,4 +1,6 @@
 export { createUrlAstAdapter } from './url-ast.js';
+export { createUrlAstV5Adapter } from './url-ast-v5.js';
+export { createUrlAstV4Adapter } from './url-ast-v4.js';
 export { createUrlAstV3Adapter } from './url-ast-v3.js';
 export { createNativeUrlAdapter } from './native-url.js';
 export { createUrlParseAdapter } from './url-parse.js';

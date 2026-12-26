@@ -5,7 +5,7 @@ import {
   contentTypeFromAnnotation,
   typeAnnotationAfterDot,
   parseEnumVariantsFromAnnotation,
-} from '../src/types/node'
+} from '../src'
 
 describe('types/node: annotation helpers', () => {
   it('should return the key before [ for baseTypeKeyFromAnnotation', () => {

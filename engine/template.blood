@@ -1,0 +1,753 @@
+/// Route templates (`/users/:id.number?page.number=1`): the node tree, the errors and the compiled program.
+///
+/// The grammar is flat (a path segment and a query item hold one declaration each, the fragment is literal text), so the parser is
+/// a set of loops and the tree has two levels. Offsets are bytes of the input until `answer.widen`.
+namespace urlast.template
+
+/// Tokens of a template. The first three are those of a URL.
+const SLASH: u32 = urlast.text.SLASH.to_u32()
+const QUERY: u32 = urlast.text.QUERY.to_u32()
+const HASH: u32 = urlast.text.HASH.to_u32()
+const COLON: u32 = 8
+const OPEN: u32 = 16
+const CLOSE: u32 = 32
+const STAR: u32 = 64
+const AMP: u32 = 128
+const SEMICOLON: u32 = 256
+const DOT: u32 = 512
+const EQUALS: u32 = 1024
+const COMMA: u32 = 2048
+const TILDE: u32 = 4096
+const PAREN: u32 = 8192
+const ANY: u32 = 8191
+const PATH_STOP: u32 = 479 // / ? # : [ * & ;
+const TEXT_STOP: u32 = 95 // / ? # : [ *
+
+const NOWHERE: urlast.text.Range = urlast.text.Range { start: 0, end: 0 }
+
+priv fn token(c: u8) -> u32 {
+	match c {
+		'/' => SLASH, '?' => QUERY, '#' => HASH, ':' => COLON, '[' => OPEN, ']' => CLOSE, '*' => STAR,
+		'&' => AMP, ';' => SEMICOLON, '.' => DOT, '=' => EQUALS, ',' => COMMA, '~' => TILDE, '(' | ')' => PAREN,
+		_ => 0,
+	}
+}
+
+priv fn at(b: [u8], i: u64) -> u8 { if i < b.len { b[i] } else { 0 } }
+
+/// First index in `from..to` with a token of `set`, or `to`.
+priv fn find(b: [u8], from: u64, to: u64, set: u32) -> u64 {
+	let i: u64 = from
+	while i < to && (token(b[i]) & set) == 0 { i += 1 }
+	i
+}
+
+/// Position after the bracket that closes the list opened at `open`, or `to` when it is not closed there.
+priv fn list_end(b: [u8], open: u64, to: u64, mut is_closed: bool) -> u64 {
+	let depth: u64 = 0
+	is_closed = true
+	for i: u64 in open..to {
+		if b[i] == '[' { depth += 1 }
+		if b[i] == ']' { depth -= 1; if depth == 0 { return i + 1 } }
+	}
+	is_closed = false
+	to
+}
+
+/// Where a declaration lies in the template: start, end of the node, end with the default; the name; the default.
+@derive(Copy)
+priv struct Span { start: u64, node_end: u64, end: u64, name: urlast.text.Range, value: urlast.text.Range }
+
+/// A path segment: its text, its first dynamic node and the declaration of that node, `NONE` when it has none.
+@derive(Copy)
+priv struct Segment { start: u64, end: u64, dynamic: u64, decl: u64 }
+const NONE: u64 = urlast.tree.NONE.to_u64()
+
+priv struct Work {
+	nodes: u64 = 0
+	/// Last root node, to know what a `?` follows.
+	root: u64 = NONE
+	is_dynamic: bool = false
+	has_catch_all: bool = false
+	/// The path is preceded by nothing, or by `scheme://host`.
+	is_plain_origin: bool = false
+	path: u64 = 0
+	path_end: u64 = 0
+	hash: u64 = 0
+	path_count: u64 = 0
+	c: urlast.text.Cursor = urlast.text.Cursor {}
+	log: urlast.errors.Log = urlast.errors.Log { at: urlast.answer.LIST }
+	decls: Vec<u32>
+	lists: Vec<u32>
+	spans: Vec<Span>
+}
+
+priv fn fail_at(mut w: Work, mut out: [u32], mut text: [u8], kind: urlast.errors.Kind, start: u64, end: u64) {
+	urlast.errors.plain(mut out, mut text, mut w.c, mut w.log, kind, start, end)
+}
+priv fn fail_with(mut w: Work, mut out: [u32], mut text: [u8], kind: urlast.errors.Kind, start: u64, end: u64, q1: [u8], q2: [u8]) {
+	urlast.errors.quoting(mut out, mut text, mut w.c, mut w.log, kind, start, end, q1, q2)
+}
+
+priv fn node(mut w: Work, mut out: [u32], expression: u32, start: u64, end: u64, kind: u32, optional: bool) -> u64 {
+	let index: u64 = w.nodes
+	let word: u64 = urlast.answer.BODY + 4 * index
+	out[word] = (index.to_u32() & 255) | (expression << 8) | (kind << 16) | (if optional { 1u32 << 24 } else { 0 })
+	out[word + 1] = start.to_u32()
+	out[word + 2] = end.to_u32()
+	out[word + 3] = 0
+	w.nodes += 1
+	index
+}
+
+/// Ends a root node: every node after it is its child.
+priv fn close(mut w: Work, mut out: [u32], index: u64, optional: bool) {
+	let word: u64 = urlast.answer.BODY + 4 * index
+	out[word + 3] = (w.nodes - index - 1).to_u32()
+	if optional { out[word] = out[word] | (1u32 << 24) }
+	w.root = index
+}
+priv fn leaf(mut w: Work, mut out: [u32], expression: u32, start: u64, end: u64) {
+	let index: u64 = node(mut w, mut out, expression, start, end, 0, false)
+	close(mut w, mut out, index, false)
+}
+
+priv fn expression_of(out: [u32], index: u64) -> u32 { (out[urlast.answer.BODY + 4 * index] >> 8) & 255 }
+
+// Declarations
+
+/// Type of an annotation without its list, or 0.
+priv fn type_of(word: [u8]) -> u32 {
+	if word == b"number" { return urlast.tree.NUMBER }
+	if word == b"boolean" { return urlast.tree.BOOLEAN }
+	if word == b"string" { return urlast.tree.STRING }
+	if word == b"array" { return urlast.tree.ARRAY }
+	if word == b"enum" || word == b"enums" { return urlast.tree.ENUM }
+	0
+}
+
+priv fn cast_of(kind: u32, has_list: bool) -> u32 {
+	if kind == urlast.tree.NUMBER { return urlast.answer.NUMBER }
+	if kind == urlast.tree.BOOLEAN { return urlast.answer.BOOLEAN }
+	if kind == urlast.tree.ARRAY { return urlast.cast.ARRAY }
+	if kind == urlast.tree.ENUM { return if has_list { urlast.cast.ENUM } else { urlast.cast.ARRAY } }
+	urlast.answer.TEXT
+}
+
+/// Keeps the values of the list `b[from..to]` as ranges of the pool.
+priv fn variants(b: [u8], from: u64, to: u64, mut w: Work, mut text: [u8]) {
+	let start: u64 = from
+	loop {
+		let end: u64 = find(b, start, to, COMMA)
+		let item = urlast.text.trimmed(b, start, end)
+		if item.end > item.start {
+			w.lists.push(w.c.at.to_u32())
+			urlast.text.append(mut text, mut w.c, b[item.start..item.end])
+			w.lists.push(w.c.at.to_u32())
+		}
+		if end == to { break }
+		start = end + 1
+	}
+}
+
+/// End of the declaration at `start`: the first token of `stop` outside the list of a type.
+priv fn declaration_end(b: [u8], start: u64, stop: u32) -> u64 {
+	let name_end: u64 = find(b, start, b.len, stop | DOT | EQUALS)
+	if at(b, name_end) != '.' { return find(b, name_end, b.len, stop) }
+	let type_end: u64 = find(b, name_end, b.len, stop | EQUALS | OPEN)
+	let is_closed: bool = false
+	if at(b, type_end) == '[' { type_end = list_end(b, type_end, b.len, mut is_closed) }
+	find(b, type_end, b.len, stop)
+}
+
+/// Checks a default, writes its record for the requests, and tells whether it was refused.
+priv fn default_value(b: [u8], from: u64, to: u64, kind: u32, first: u64, d: u64, mut w: Work, mut out: [u32], mut text: [u8], mut decl: [u32; 16]) {
+	let begin = w.c
+	let flags: u32 = urlast.program.HAS_DEFAULT
+	if !urlast.text.decode(b, from, to, mut text, mut w.c) {
+		urlast.text.append(mut text, mut w.c, b[from..to])
+		flags = flags | urlast.program.MALFORMED_DEFAULT
+	}
+	decl[urlast.program.DEFAULT] = begin.at.to_u32()
+	decl[urlast.program.DEFAULT + 1] = w.c.at.to_u32()
+	let scratch: u64 = urlast.answer.BODY + 4 * (w.nodes + 4)
+	let end: u64 = scratch
+	let last: u64 = w.lists.len()
+	let r = urlast.cast.value(text[begin.at..w.c.at], kind, text, w.lists[first..last], begin.units, mut out, mut end, (d.to_u32() << 8) | urlast.answer.TEMPLATE)
+	if r.kind == .None {
+		decl[urlast.program.RECORD] = last.to_u32()
+		decl[urlast.program.RECORD + 1] = (end - scratch).to_u32()
+		for k: u64 in scratch..end { w.lists.push(out[k]) }
+	} else {
+		flags = flags | urlast.program.REFUSED_DEFAULT
+		let pool: Vec<u8> = text[0..w.c.at].to_vec()
+		if urlast.errors.report(mut out, mut text, mut w.c, mut w.log, r.kind, from, to, pool[begin.at + r.from..begin.at + r.to], b"", b"", b"", NOWHERE) {
+			if r.kind == .EmptyItem || r.kind == .Item { urlast.errors.allowed(mut out, mut text, mut w.c, w.log, pool, w.lists[first..last]) }
+		}
+	}
+	decl[urlast.program.FLAGS] = decl[urlast.program.FLAGS] | flags
+}
+
+/// `[~]name[.type][=default]` in `from..end`: its node, then the refused type and the default. Returns whether it is optional.
+/// `is_kept`: requests use it.
+priv fn declaration(b: [u8], from: u64, end: u64, expression: u32, is_kept: bool, mut w: Work, mut out: [u32], mut text: [u8]) -> bool {
+	let optional: bool = from < end && b[from] == '~'
+	let start: u64 = if optional { from + 1 } else { from }
+	let name_end: u64 = find(b, start, end, DOT | EQUALS)
+	let has_type: bool = name_end < end && b[name_end] == '.'
+	let type_end: u64 = name_end
+	let open: u64 = name_end
+	let kind: u32 = 0
+	let is_closed: bool = true
+	let list_close: u64 = name_end
+	if has_type {
+		type_end = find(b, name_end + 1, end, EQUALS | OPEN)
+		open = type_end
+		kind = type_of(b[name_end + 1..open])
+		if at(b, open) == '[' && open < end {
+			list_close = list_end(b, open, end, mut is_closed)
+			type_end = find(b, list_close, end, EQUALS)
+		}
+	}
+	let has_list: bool = open < type_end
+	let first: u64 = w.lists.len()
+	if has_list && kind == urlast.tree.ENUM { variants(b, open + 1, if is_closed { list_close - 1 } else { type_end }, mut w, mut text) }
+	let listed: u64 = w.lists.len()
+	let is_unknown: bool = false
+	if has_type {
+		let annotation = b[name_end + 1..type_end]
+		if has_list && kind != urlast.tree.ENUM { fail_with(mut w, mut out, mut text, .NoParameters, open, type_end, annotation, b"") }
+		else if has_list && !is_closed { fail_at(mut w, mut out, mut text, .UnclosedEnum, open, type_end) }
+		else if has_list && list_close < type_end && b[type_end - 1] != ']' { fail_with(mut w, mut out, mut text, .AfterEnum, open, type_end, annotation, b"") }
+		else if annotation.len == 0 { fail_at(mut w, mut out, mut text, .EmptyType, name_end, name_end + 1) }
+		else if kind == 0 {
+			fail_with(mut w, mut out, mut text, .UnknownType, name_end + 1, type_end, annotation, b"")
+			is_unknown = true
+		}
+	}
+
+	let node_end: u64 = if kind != 0 { type_end } else { name_end }
+	let d: u64 = w.spans.len()
+	let decl: [u32; 16] = [0u32; 16]
+	let is_named: bool = node_end > start
+	let name = urlast.text.trimmed(b, start, name_end)
+	let cast: u32 = cast_of(kind, has_list)
+	if is_named {
+		let _ = node(mut w, mut out, expression, start, node_end, if kind != 0 { kind } else { urlast.tree.STRING }, optional)
+		let begin = w.c
+		if optional { decl[urlast.program.FLAGS] = urlast.program.OPTIONAL }
+		if !urlast.text.decode(b, name.start, name.end, mut text, mut w.c) {
+			urlast.text.append(mut text, mut w.c, b[name.start..name.end])
+			decl[urlast.program.FLAGS] = decl[urlast.program.FLAGS] | urlast.program.MALFORMED_NAME
+		}
+		decl[urlast.program.KIND] = cast
+		urlast.answer.set_range(mut decl, urlast.program.NAME, begin.at, w.c.at)
+		urlast.answer.set_range(mut decl, urlast.program.LABEL, begin.units, w.c.units)
+		urlast.answer.set_range(mut decl, urlast.program.VARIANTS, first, listed - first)
+		decl[urlast.program.FIRST] = d.to_u32()
+		decl[urlast.program.TAG] = urlast.program.tag(text, begin.at, w.c.at)
+	}
+	if is_unknown { let _ = node(mut w, mut out, urlast.tree.TYPE, name_end + 1, type_end, 0, false) }
+	let has_default: bool = type_end + 1 < end
+	if has_default {
+		default_value(b, type_end + 1, end, cast, first, d, mut w, mut out, mut text, mut decl)
+		let _ = node(mut w, mut out, urlast.tree.DEFAULT, type_end + 1, end, 0, false)
+	}
+	if is_named && is_kept {
+		for k: u64 in 0..16 { w.decls.push(decl[k]) }
+		w.spans.push(Span {
+			start: start
+			node_end: node_end
+			end: if has_default { end } else if is_unknown { type_end } else { node_end }
+			name: name
+			// A refused type is part of the value that the template lists.
+			value: urlast.text.Range { start: if is_unknown { name_end + 1 } else if has_default { type_end + 1 } else { node_end }, end: if has_default { end } else if is_unknown { type_end } else { node_end } }
+		})
+	}
+	optional && is_named
+}
+
+// Origin and path
+
+/// Reads `scheme://host:port`, a bare `host:port` or `host/`, and returns where the path starts.
+priv fn origin(b: [u8], mut w: Work, mut out: [u32], mut text: [u8]) -> u64 {
+	let first: u64 = find(b, 0, b.len, ANY)
+	let has_scheme: bool = first > 0 && at(b, first) == ':' && at(b, first + 1) == '/' && at(b, first + 2) == '/'
+	let host: u64 = 0
+	if has_scheme {
+		leaf(mut w, mut out, urlast.tree.PROTOCOL, 0, first)
+		host = first + 3
+	}
+	let host_end: u64 = find(b, host, b.len, ANY - DOT)
+	w.is_plain_origin = b.len == 0 || b[0] == '/' || (has_scheme && host_end > host)
+	if host_end == host { return host }
+	if !has_scheme && at(b, host_end) != ':' && at(b, host_end) != '/' {
+		// No authority and no leading slash: a bare list such as `a=1&b=2`.
+		let end: u64 = find(b, 0, b.len, QUERY | HASH)
+		let _ = items(b, 0, end, false, mut w, mut out, mut text)
+		return end
+	}
+	leaf(mut w, mut out, urlast.tree.HOSTNAME, host, host_end)
+	if at(b, host_end) != ':' { return host_end }
+	let port_end: u64 = find(b, host_end + 1, b.len, ANY)
+	if port_end > host_end + 1 { leaf(mut w, mut out, urlast.tree.PORT, host_end + 1, port_end) }
+	port_end
+}
+
+priv fn path(b: [u8], start: u64, mut w: Work, mut out: [u32], mut text: [u8]) {
+	let index: u64 = start
+	let segment: u64 = start
+	w.path = start
+	w.path_end = b.len
+	w.hash = b.len
+	while index < b.len {
+		let c: u8 = b[index]
+		if c == '/' {
+			if w.has_catch_all { fail_at(mut w, mut out, mut text, .AfterCatchAll, index, index + 1) }
+			if index > start && b[index - 1] == '/' { fail_at(mut w, mut out, mut text, .Slashes, index, index + 1) }
+			index += 1
+			segment = index
+		} else if c == '?' {
+			w.path_end = index
+			w.path_count = w.spans.len()
+			index = query(b, index, mut w, mut out, mut text)
+			if index < b.len { fragment(b, index, mut w, mut out) }
+			return
+		} else if c == '#' {
+			w.path_end = index
+			fragment(b, index, mut w, mut out)
+			index = b.len
+		} else if c == '*' {
+			if follows_bracket(b, index, w, out) { fail_with(mut w, mut out, mut text, .Mixed, index, index + 1, b"*", b"") }
+			leaf(mut w, mut out, urlast.tree.WILDCARD, index, index + 1)
+			w.is_dynamic = true
+			w.has_catch_all = true
+			index += 1
+		} else if c == ':' {
+			if index > segment { fail_with(mut w, mut out, mut text, .Token, index, index + 1, b":", b"Colon") }
+			index = colon(b, index, mut w, mut out, mut text)
+		} else if c == '[' {
+			index = bracket(b, index, index > segment, mut w, mut out, mut text)
+		} else {
+			index = static_text(b, index, segment, mut w, mut out, mut text)
+		}
+	}
+	w.path_count = w.spans.len()
+}
+
+/// Whether a bracket segment ends at `index`, so that nothing may follow it.
+priv fn follows_bracket(b: [u8], index: u64, w: Work, out: [u32]) -> bool {
+	if index == w.path || b[index - 1] != ']' { return false }
+	let expression: u32 = expression_of(out, w.root)
+	expression >= urlast.tree.DYNAMIC && expression <= urlast.tree.OPTIONAL_CATCH_ALL && b[out[urlast.answer.BODY + 4 * w.root + 1].to_u64()] == '['
+}
+
+/// Static text of a segment. A leading `~` marks the segment as optional.
+priv fn static_text(b: [u8], index: u64, segment: u64, mut w: Work, mut out: [u32], mut text: [u8]) -> u64 {
+	let end: u64 = find(b, index, b.len, TEXT_STOP)
+	let c: u8 = b[index]
+	// The suffix of a bracket segment has its own error.
+	if c != '&' && c != ';' && c != '.' && follows_bracket(b, index, w, out) {
+		fail_with(mut w, mut out, mut text, .Mixed, index, end, b[index..end], b"")
+	}
+	for i: u64 in index..end {
+		if b[i] == '&' { fail_with(mut w, mut out, mut text, .Token, i, i + 1, b"&", b"Ampersand") }
+		if b[i] == ';' { fail_with(mut w, mut out, mut text, .Token, i, i + 1, b";", b"Semicolon") }
+	}
+	let optional: bool = index == segment && c == '~'
+	let start: u64 = if optional { index + 1 } else { index }
+	if end > start {
+		let path: u64 = node(mut w, mut out, urlast.tree.PATH, start, end, 0, optional)
+		close(mut w, mut out, path, optional)
+	}
+	end
+}
+
+/// Whether a name holds one of `set` or a white space.
+priv fn has_delimiter(name: [u8], set: u32) -> bool {
+	for i: u64 in 0..name.len { if (token(name[i]) & set) != 0 || urlast.text.space_at(name, i) > 0 { return true } }
+	false
+}
+
+/// `:name`, `:~name`, `:name.type`, `:name.type=default`.
+priv fn colon(b: [u8], index: u64, mut w: Work, mut out: [u32], mut text: [u8]) -> u64 {
+	let end: u64 = declaration_end(b, index + 1, PATH_STOP)
+	w.is_dynamic = true
+	let parent: u64 = node(mut w, mut out, urlast.tree.DYNAMIC, index, end, 0, false)
+	let optional: bool = declaration(b, index + 1, end, urlast.tree.VARIABLE, true, mut w, mut out, mut text)
+	close(mut w, mut out, parent, optional)
+
+	let start: u64 = if index + 1 < end && b[index + 1] == '~' { index + 2 } else { index + 1 }
+	let name_end: u64 = find(b, start, end, DOT | EQUALS | PAREN)
+	let name = urlast.text.trimmed(b, start, name_end)
+	if name_end < end && token(b[name_end]) == PAREN {
+		fail_with(mut w, mut out, mut text, .ColonPattern, index, end, b[start..end], b[start..name_end])
+	} else if name.end == name.start {
+		fail_at(mut w, mut out, mut text, .NoName, index, end)
+	} else if has_delimiter(b[start..name_end], COMMA | CLOSE | TILDE) {
+		fail_with(mut w, mut out, mut text, .NameDelimiter, index, end, b[start..name_end], b"")
+	}
+	end
+}
+
+/// `[name]`, `[~name]`, `[[name]]`, `[name.type=default]`, `[...name]` and `[[...name]]`.
+/// A malformed segment is reported and kept as static text. `is_inside`: something of the same segment comes before it.
+priv fn bracket(b: [u8], index: u64, is_inside: bool, mut w: Work, mut out: [u32], mut text: [u8]) -> u64 {
+	let is_double: bool = at(b, index + 1) == '['
+	let inner: u64 = if is_double { index + 2 } else { index + 1 }
+	let depth: u64 = 0
+	let close_at: u64 = inner
+	let is_sound: bool = true
+	loop {
+		let c: u8 = at(b, close_at)
+		if c == '[' { depth += 1 }
+		if c == ']' { if depth == 0 { break }; depth -= 1 }
+		if c == '/' || c == '?' || c == '#' || c == 0 { is_sound = false; break }
+		close_at += 1
+	}
+	let dots: u64 = 0
+	if !is_sound {
+		fail_at(mut w, mut out, mut text, .Unclosed, index, close_at)
+	} else if is_double && at(b, close_at + 1) != ']' {
+		fail_at(mut w, mut out, mut text, .NotDouble, close_at, std.num.min(close_at + 2, b.len))
+		is_sound = false
+	} else {
+		while b[inner + dots] == '.' { dots += 1 }
+		if dots == 3 { inner += 3 }
+		if dots == 2 || dots > 3 {
+			fail_at(mut w, mut out, mut text, .Dots, index, inner + dots)
+			is_sound = false
+		} else {
+			is_sound = is_bracket_sound(b, inner, close_at, dots == 3, mut w, mut out, mut text)
+		}
+	}
+	if !is_sound {
+		let end: u64 = find(b, index, b.len, SLASH | QUERY | HASH)
+		leaf(mut w, mut out, urlast.tree.PATH, index, end)
+		return end
+	}
+	if is_inside { fail_with(mut w, mut out, mut text, .Mixed, index, index + 1, b"[", b"") }
+
+	let after: u64 = if is_double { close_at + 2 } else { close_at + 1 }
+	let is_catch_all: bool = dots == 3
+	w.is_dynamic = true
+	if is_catch_all { w.has_catch_all = true }
+	let expression: u32 = if !is_catch_all { urlast.tree.DYNAMIC } else if is_double { urlast.tree.OPTIONAL_CATCH_ALL } else { urlast.tree.CATCH_ALL }
+	let parent: u64 = node(mut w, mut out, expression, index, after, urlast.tree.STRING, false)
+	let optional: bool = declaration(b, inner, close_at, urlast.tree.VARIABLE, true, mut w, mut out, mut text)
+	if is_double {
+		let flags: u64 = w.decls.len() - urlast.program.DECL + urlast.program.FLAGS
+		w.decls[flags] = w.decls[flags] | urlast.program.OPTIONAL
+	}
+	close(mut w, mut out, parent, is_double || optional)
+	if at(b, after) == '.' {
+		let end: u64 = find(b, after, b.len, SLASH | QUERY | HASH | OPEN)
+		let opening = if is_double { b[index..index + 2] } else { b[index..index + 1] }
+		let _ = urlast.errors.report(mut out, mut text, mut w.c, mut w.log, .Suffix, after, end, b[after..end], b[inner..close_at], opening, b[close_at..after], NOWHERE)
+	}
+	after
+}
+
+/// Checks the declaration between brackets and reports the first fault.
+priv fn is_bracket_sound(b: [u8], start: u64, end: u64, is_catch_all: bool, mut w: Work, mut out: [u32], mut text: [u8]) -> bool {
+	let kind: urlast.errors.Kind = .None
+	let quote = b[start..start]
+	let pattern_name = b[start..start]
+	let inside = urlast.text.trimmed(b, start, end)
+	let from: u64 = if !is_catch_all && start < end && b[start] == '~' { start + 1 } else { start }
+	let name_end: u64 = find(b, from, end, DOT | EQUALS)
+	let name = b[from..name_end]
+	if inside.end == inside.start { kind = if is_catch_all { .EmptyCatchAll } else { .EmptyBracket } }
+	else if inside.start != start || inside.end != end { kind = .Spaces }
+	else if from + 3 <= end && b[from..from + 3] == b"..." { kind = .OptionalCatchAll; quote = b[from + 3..end] }
+	else if name.len == 0 { kind = .NoBracketName }
+	else if has_delimiter(name, COLON | AMP | SEMICOLON | OPEN | CLOSE | COMMA | STAR | TILDE) { kind = .BracketDelimiter; quote = name }
+	else if is_catch_all && name_end < end { kind = .CatchAllType }
+	else if find(b, from, name_end, PAREN) < name_end {
+		kind = .BracketPattern
+		quote = b[from..end]
+		pattern_name = b[from..find(b, from, name_end, PAREN)]
+	}
+	if kind == .None { return true }
+	fail_with(mut w, mut out, mut text, kind, start, end, quote, pattern_name)
+	false
+}
+
+// Query and fragment
+
+priv fn query(b: [u8], index: u64, mut w: Work, mut out: [u32], mut text: [u8]) -> u64 {
+	let end: u64 = find(b, index + 1, b.len, HASH)
+	if end == index + 1 { empty_query(b, index, mut w, mut out, mut text) }
+	let parent: u64 = node(mut w, mut out, urlast.tree.QUERY, index, end, 0, false)
+	let optional: bool = items(b, index + 1, end, true, mut w, mut out, mut text)
+	close(mut w, mut out, parent, optional)
+	end
+}
+
+/// `/:id?` is how other routers write an optional parameter. Here it is an empty query.
+priv fn empty_query(b: [u8], index: u64, mut w: Work, mut out: [u32], mut text: [u8]) {
+	if w.root == NONE { return }
+	let word: u64 = urlast.answer.BODY + 4 * w.root
+	if out[word + 2].to_u64() != index || out[word + 3] == 0 || expression_of(out, w.root + 1) != urlast.tree.VARIABLE { return }
+	let name = w.spans[w.spans.len() - 1].name
+	let kind: u32 = expression_of(out, w.root)
+	let label = b[name.start..name.end]
+	if kind != urlast.tree.DYNAMIC {
+		let _ = urlast.errors.report(mut out, mut text, mut w.c, mut w.log, .EmptyQuery, index, index + 1, b"[[...", label, b"]]", b"", NOWHERE)
+	} else if b[out[word + 1].to_u64()] == ':' {
+		let _ = urlast.errors.report(mut out, mut text, mut w.c, mut w.log, .EmptyQuery, index, index + 1, b":~", label, b"", b"", NOWHERE)
+	} else {
+		let _ = urlast.errors.report(mut out, mut text, mut w.c, mut w.log, .EmptyQuery, index, index + 1, b"[~", label, b"]", b"", NOWHERE)
+	}
+}
+
+/// Declarations separated by `&` or `;`. Returns whether one is optional.
+priv fn items(b: [u8], start: u64, end: u64, is_kept: bool, mut w: Work, mut out: [u32], mut text: [u8]) -> bool {
+	let optional: bool = false
+	let index: u64 = start
+	while index < end {
+		let item_end: u64 = std.num.min(declaration_end(b, index, AMP | SEMICOLON | HASH), end)
+		let in_default: bool = false
+		for i: u64 in index..item_end {
+			let c: u8 = b[i]
+			if c == '=' { in_default = true }
+			if c == '/' { fail_at(mut w, mut out, mut text, .QuerySlash, i, i + 1) }
+			if c == '?' && !in_default { fail_at(mut w, mut out, mut text, .QueryMark, i, i + 1) }
+			if c == ':' && !in_default { fail_at(mut w, mut out, mut text, .QueryColon, i, i + 1) }
+		}
+		if item_end > index {
+			let root: u64 = w.nodes
+			if declaration(b, index, item_end, urlast.tree.PARAMETER, is_kept, mut w, mut out, mut text) { optional = true }
+			if w.nodes > root { w.root = w.nodes - 1 }
+			let from: u64 = if b[index] == '~' { index + 1 } else { index }
+			let name = urlast.text.trimmed(b, from, find(b, from, item_end, DOT | EQUALS))
+			if name.end == name.start { fail_at(mut w, mut out, mut text, .QueryName, index, item_end) }
+			else {
+				let written = b[from..find(b, from, item_end, DOT | EQUALS)]
+				if has_delimiter(written, COMMA | STAR | TILDE) { fail_with(mut w, mut out, mut text, .NameDelimiter, index, item_end, written, b"") }
+			}
+		}
+		index = item_end + 1
+	}
+	optional
+}
+
+/// The fragment is literal text: everything after the first `#`.
+priv fn fragment(b: [u8], index: u64, mut w: Work, mut out: [u32]) {
+	w.hash = index
+	let parent: u64 = node(mut w, mut out, urlast.tree.HASH, index, b.len, urlast.tree.STRING, false)
+	if b.len > index + 1 { let _ = node(mut w, mut out, urlast.tree.FRAGMENT, index + 1, b.len, 0, false) }
+	close(mut w, mut out, parent, false)
+}
+
+// Answer and program
+
+/// Two parameters with one name would give a single value, and a name is decoded like a value. Lists the names left.
+priv fn check_names(mut w: Work, mut out: [u32], mut text: [u8], mut end: u64) {
+	let first: u64 = end
+	let names: Vec<u64> = Vec.new()
+	for d: u64 in 0..w.path_count {
+		let word: u64 = d * urlast.program.DECL
+		let span = w.spans[d]
+		if (w.decls[word + urlast.program.FLAGS] & urlast.program.MALFORMED_NAME) != 0 {
+			fail_at(mut w, mut out, mut text, .VariableEscape, span.start, span.node_end)
+			continue
+		}
+		let from: u64 = w.decls[word + urlast.program.NAME].to_u64()
+		let to: u64 = w.decls[word + urlast.program.NAME + 1].to_u64()
+		let is_new: bool = true
+		for other in names {
+			let known: u64 = other * urlast.program.DECL
+			if w.decls[known + urlast.program.TAG] == w.decls[word + urlast.program.TAG]
+				&& text[from..to] == text[w.decls[known + urlast.program.NAME].to_u64()..w.decls[known + urlast.program.NAME + 1].to_u64()] { is_new = false; break }
+		}
+		if is_new {
+			names.push(d)
+			out[end] = w.decls[word + urlast.program.LABEL]
+			out[end + 1] = w.decls[word + urlast.program.LABEL + 1]
+			end += 2
+		} else {
+			let name: Vec<u8> = text[from..to].to_vec()
+			fail_with(mut w, mut out, mut text, .Duplicate, span.start, span.node_end, name, b"")
+		}
+	}
+	urlast.answer.set_range(mut out, urlast.answer.PARAMS, first, end)
+}
+
+/// Groups the path nodes by segment: two neighbours are in one segment when no `/` lies between them.
+priv fn segments(b: [u8], w: Work, out: [u32]) -> Vec<Segment> {
+	let list: Vec<Segment> = Vec.new()
+	let decl: u64 = 0
+	let i: u64 = 0
+	while i < w.nodes {
+		let word: u64 = urlast.answer.BODY + 4 * i
+		let expression: u32 = expression_of(out, i)
+		let children: u64 = out[word + 3].to_u64()
+		let is_dynamic: bool = expression >= urlast.tree.DYNAMIC && expression <= urlast.tree.OPTIONAL_CATCH_ALL
+		if is_dynamic || expression == urlast.tree.WILDCARD || expression == urlast.tree.PATH {
+			let start: u64 = out[word + 1].to_u64()
+			let end: u64 = out[word + 2].to_u64()
+			let own: u64 = NONE
+			if children > 0 && expression_of(out, i + 1) == urlast.tree.VARIABLE { own = decl; decl += 1 }
+			let last: u64 = list.len()
+			if last > 0 && find(b, list[last - 1].end, start, SLASH) == start {
+				list[last - 1].end = end
+				if is_dynamic && list[last - 1].dynamic == NONE { list[last - 1].dynamic = i; list[last - 1].decl = own }
+			} else {
+				list.push(Segment { start: start, end: end, dynamic: if is_dynamic { i } else { NONE }, decl: own })
+			}
+		}
+		i += 1 + children
+	}
+	list
+}
+
+/// The path without types, defaults and `~`. A path of static text is given as it is written.
+priv fn pathname(b: [u8], list: Vec<Segment>, mut w: Work, mut out: [u32], mut text: [u8]) -> u32 {
+	let is_raw: bool = w.is_plain_origin && w.path_end > w.path && b[w.path] == '/'
+	for i: u64 in w.path..w.path_end {
+		if (token(b[i]) & (ANY - SLASH - DOT)) != 0 || (b[i] == '/' && i + 1 < w.path_end && b[i + 1] == '/') { is_raw = false }
+	}
+	if is_raw { urlast.answer.set_range(mut out, urlast.answer.PATHNAME, w.path, w.path_end); return 0 }
+	let from: u64 = w.c.units
+	if list.len() == 0 { urlast.text.append(mut text, mut w.c, b"/") }
+	for segment in list {
+		urlast.text.append(mut text, mut w.c, b"/")
+		if segment.dynamic == NONE { urlast.text.append(mut text, mut w.c, b[segment.start..segment.end]); continue }
+		let word: u64 = urlast.answer.BODY + 4 * segment.dynamic
+		let start: u64 = out[word + 1].to_u64()
+		let is_colon: bool = b[start] == ':'
+		let is_double: bool = !is_colon && at(b, start + 1) == '['
+		urlast.text.append(mut text, mut w.c, if is_double { b[start..start + 2] } else { b[start..start + 1] })
+		if expression_of(out, segment.dynamic) != urlast.tree.DYNAMIC { urlast.text.append(mut text, mut w.c, b"...") }
+		if segment.decl != NONE {
+			let name = w.spans[segment.decl].name
+			urlast.text.append(mut text, mut w.c, b[name.start..name.end])
+		}
+		if !is_colon { urlast.text.append(mut text, mut w.c, b"]") }
+		if is_double { urlast.text.append(mut text, mut w.c, b"]") }
+	}
+	urlast.answer.set_range(mut out, urlast.answer.PATHNAME, from, w.c.units)
+	urlast.answer.PATHNAME_IN_TEXT
+}
+
+/// Writes the steps of the path at `end`.
+priv fn steps(b: [u8], list: Vec<Segment>, mut w: Work, mut out: [u32], mut text: [u8], program: u64, mut end: u64) {
+	let reserved: u64 = 0
+	for segment in list { if segment.dynamic == NONE { reserved += 1 } }
+	let count: u64 = 0
+	for segment in list {
+		count += 1
+		out[end + 3] = 0
+		if segment.dynamic == NONE {
+			reserved -= 1
+			let from: u64 = w.c.at
+			urlast.text.decode_or_raw(b, segment.start, segment.end, mut text, mut w.c)
+			out[end] = urlast.program.STATIC
+			urlast.answer.set_range(mut out, end + 1, from, w.c.at)
+		} else if segment.decl == NONE {
+			out[end] = urlast.program.IGNORED
+			urlast.answer.set_range(mut out, end + 1, 0, 0)
+		} else {
+			let is_plain: bool = expression_of(out, segment.dynamic) == urlast.tree.DYNAMIC
+			out[end] = if is_plain { urlast.program.PLAIN } else { urlast.program.CATCH_ALL }
+			urlast.answer.set_range(mut out, end + 1, segment.decl, reserved)
+			out[program + urlast.program.USED] = count.to_u32()
+			if !is_plain { out[program + urlast.program.HAS_CATCH_ALL] = 1 }
+		}
+		end += urlast.program.STEP
+	}
+	out[program + urlast.program.STEPS] = count.to_u32()
+}
+
+/// Writes the program at `end` and returns the words that a request can take for its defaults.
+priv fn program(b: [u8], list: Vec<Segment>, mut w: Work, mut out: [u32], mut text: [u8], mut end: u64) -> u64 {
+	let first: u64 = end
+	for k: u64 in 0..urlast.program.HEAD { out[first + k] = 0 }
+	end += urlast.program.HEAD
+	steps(b, list, mut w, mut out, mut text, first, mut end)
+	let decls: u64 = end
+	let total: u64 = w.spans.len()
+	let lists: u64 = decls - first + w.decls.len()
+	for k: u64 in 0..w.decls.len() { out[decls + k] = w.decls[k] }
+	for k: u64 in 0..w.lists.len() { out[first + lists + k] = w.lists[k] }
+	end = first + lists + w.lists.len()
+	let bound: u64 = 0
+	for d: u64 in 0..total {
+		let word: u64 = decls + d * urlast.program.DECL
+		out[word + urlast.program.RECORD] += lists.to_u32()
+		out[word + urlast.program.VARIANTS] += lists.to_u32()
+		bound += 8 + out[word + urlast.program.RECORD + 1].to_u64()
+		for other: u64 in w.path_count..d {
+			if d < w.path_count { break }
+			let known: u64 = decls + other * urlast.program.DECL
+			if out[known + urlast.program.TAG] == out[word + urlast.program.TAG]
+				&& text[out[known + urlast.program.NAME].to_u64()..out[known + urlast.program.NAME + 1].to_u64()] == text[out[word + urlast.program.NAME].to_u64()..out[word + urlast.program.NAME + 1].to_u64()] {
+				out[word + urlast.program.FIRST] = other.to_u32()
+				break
+			}
+		}
+	}
+	out[first + urlast.program.SEAL] = urlast.program.SEALED
+	out[first + urlast.program.DECLS] = (decls - first).to_u32()
+	out[first + urlast.program.PATH_COUNT] = w.path_count.to_u32()
+	out[first + urlast.program.TOTAL] = total.to_u32()
+	out[first + urlast.program.HAS_FRAGMENT] = if w.hash + 1 < b.len { 1 } else { 0 }
+	urlast.answer.set_range(mut out, urlast.answer.PROGRAM, first, end - first)
+	bound
+}
+
+/// Answers the template `b`, `units` long as a JS string, and compiles it. Returns the flags.
+pub fn compile(b: [u8], units: u64, mut out: [u32], mut text: [u8]) -> u32 {
+	urlast.answer.open(mut out)
+	let w = Work { decls: Vec.new(), lists: Vec.new(), spans: Vec.new() }
+	let start: u64 = origin(b, mut w, mut out, mut text)
+	path(b, start, mut w, mut out, mut text)
+	for index: u64 in 0..std.num.min(w.nodes, 3) {
+		let expression: u32 = expression_of(out, index)
+		if expression < urlast.tree.PORT || expression > urlast.tree.PROTOCOL { break }
+		let word: u64 = urlast.answer.BODY + 4 * index
+		let field: u64 = if expression == urlast.tree.PROTOCOL { urlast.answer.PROTOCOL } else if expression == urlast.tree.HOSTNAME { urlast.answer.HOST } else { urlast.answer.PORT }
+		urlast.answer.set_range(mut out, field, out[word + 1].to_u64(), out[word + 2].to_u64())
+	}
+
+	let at: u64 = urlast.answer.BODY + 4 * w.nodes
+	check_names(mut w, mut out, mut text, mut at)
+	let flags: u32 = if w.is_dynamic { urlast.answer.IS_DYNAMIC } else { 0 }
+	let nodes: u64 = w.nodes
+	if units > urlast.tree.MAX_UNITS {
+		nodes = 0
+		flags = 0
+		w.log.count = 0
+		fail_at(mut w, mut out, mut text, .TooLong, 0, 0)
+	}
+	let search: u64 = at
+	let log = urlast.errors.Log { at: urlast.answer.SECOND_LIST }
+	let keys = urlast.keys.table(mut out, w.spans.len())
+	for d: u64 in w.path_count..w.spans.len() {
+		let span = w.spans[d]
+		let is_key_coded: bool = urlast.text.find(b, span.name.start, span.name.end, '%') < span.name.end
+		let is_value_coded: bool = urlast.text.find(b, span.value.start, span.value.end, '%') < span.value.end
+		// The span of a pair starts at the name and leaves out an empty default.
+		urlast.query.pair(b, span.name, is_key_coded, span.value, is_value_coded, span.start, span.end, mut out, mut text, mut w.c, mut at, mut log, keys)
+	}
+	urlast.answer.set_range(mut out, urlast.answer.SEARCH, search, at)
+	urlast.answer.set_range(mut out, urlast.answer.SEARCH_ERRORS, log.at, log.count)
+	urlast.answer.set_range(mut out, urlast.answer.NAMES, at, w.spans.len())
+	for d: u64 in 0..w.spans.len() {
+		urlast.answer.set_range(mut out, at, w.decls[d * urlast.program.DECL + urlast.program.LABEL].to_u64(), w.decls[d * urlast.program.DECL + urlast.program.LABEL + 1].to_u64())
+		at += 2
+	}
+
+	let list = segments(b, w, out)
+	flags = flags | pathname(b, list, mut w, mut out, mut text)
+	let bound: u64 = program(b, list, mut w, mut out, mut text, mut at)
+	if w.hash + 1 < b.len { flags = flags | urlast.url.fragment(b, b.len, w.hash, mut out, mut text, mut w.c) }
+	urlast.answer.set_range(mut out, urlast.answer.ERRORS, w.log.at, w.log.count)
+	urlast.answer.set_range(mut out, urlast.answer.NODES, urlast.answer.BODY, nodes)
+	urlast.answer.set_range(mut out, urlast.answer.BOUNDS, bound, 1024 + 32 * w.c.at)
+	out[urlast.answer.FLAGS] = flags
+	out[urlast.answer.TEXT_BYTES] = w.c.at.to_u32()
+	if b.len != units { urlast.answer.widen(b, mut out, false) }
+	flags
+}

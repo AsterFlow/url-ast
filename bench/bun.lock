@@ -10,10 +10,14 @@
         "query-string": "^9.3.1",
         "tinybench": "^6.0.0",
         "url-ast-v3": "npm:url-ast@3.0.1",
+        "url-ast-v4": "npm:url-ast@4.1.3",
+        "url-ast-v5": "npm:url-ast@5.0.0",
         "url-parse": "^1.5.10",
       },
       "devDependencies": {
         "@types/bun": "latest",
+        "@types/qs": "^6.15.1",
+        "@types/url-parse": "^1.4.11",
       },
     },
   },
@@ -21,6 +25,10 @@
     "@types/bun": ["@types/bun@1.3.11", "", { "dependencies": { "bun-types": "1.3.11" } }, "sha512-5vPne5QvtpjGpsGYXiFyycfpDF2ECyPcTSsFBMa0fraoxiQyMJ3SmuQIGhzPg2WJuWxVBoxWJ2kClYTcw/4fAg=="],
 
     "@types/node": ["@types/node@25.5.0", "", { "dependencies": { "undici-types": "~7.18.0" } }, "sha512-jp2P3tQMSxWugkCUKLRPVUpGaL5MVFwF8RDuSRztfwgN1wmqJeMSbKlnEtQqU8UrhTmzEmZdu2I6v2dpp7XIxw=="],
+
+    "@types/qs": ["@types/qs@6.15.1", "", {}, "sha512-GZHUBZR9hckSUhrxmp1nG6NwdpM9fCunJwyThLW1X3AyHgd9IlHb6VANpQQqDr2o/qQp6McZ3y/IA2rVzKzSbw=="],
+
+    "@types/url-parse": ["@types/url-parse@1.4.11", "", {}, "sha512-FKvKIqRaykZtd4n47LbK/W/5fhQQ1X7cxxzG9A48h0BGN+S04NH7ervcCjM8tyR0lyGru83FAHSmw2ObgKoESg=="],
 
     "bun-types": ["bun-types@1.3.11", "", { "dependencies": { "@types/node": "*" } }, "sha512-1KGPpoxQWl9f6wcZh57LvrPIInQMn2TQ7jsgxqpRzg+l0QPOFvJVH7HmvHo/AiPgwXy+/Thf6Ov3EdVn1vOabg=="],
 
@@ -85,6 +93,10 @@
     "undici-types": ["undici-types@7.18.2", "", {}, "sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w=="],
 
     "url-ast-v3": ["url-ast@3.0.1", "", { "peerDependencies": { "typescript": "^5" } }, "sha512-5/WXFJHmenoyR8u7nBDFURjk0sUIyj4GQsBH2x3moqmx/S0zhvOyxcoaFdOLsgNiQmNqGOesJAHJWIj3C+ncqA=="],
+
+    "url-ast-v4": ["url-ast@4.1.3", "", { "peerDependencies": { "typescript": "^5" } }, "sha512-9Utg+rRWxBiCCfmvc6cSG/RMBjngIq8s6bWp0sUR8Y+5hZkQwcdInQT6N0FG1I/nxw/bHnicxK4HTonbxApHig=="],
+
+    "url-ast-v5": ["url-ast@5.0.0", "", {}, "sha512-qV+9luuJ/yhYwBrV2yzcMVzznWqLqwgp7cZtr0rkouXqvCh8w6wambkew0F+NLchLeMCrUJjes+XuAV4TJBLHw=="],
 
     "url-parse": ["url-parse@1.5.10", "", { "dependencies": { "querystringify": "^2.1.1", "requires-port": "^1.0.0" } }, "sha512-WypcfiRhfeUP9vvF0j6rw0J3hrWrw6iZv3+22h6iRMJ/8z1Tj6XfLP4DsUix5MhMPnXpiHDoKyoZ/bdCkwBCiQ=="],
   }

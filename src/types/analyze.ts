@@ -1,7 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
-import type { AST } from '../controllers/AST'
-import type { ErrorLog } from '../controllers/Error'
-import type { Node } from '../controllers/Node'
+import type { AST, ErrorLog, Node } from '../api'
 import type { ParseMode } from './ast'
 
 /**
@@ -100,7 +98,8 @@ type BracketDeclaration<Seg extends string> =
 
 /**
  * Constructs the params object from `:key.type`, `[param]`, `[~param]`, `[[param]]`,
- * `[...slug]` and `[[...slug]]` segments
+ * `[...slug]` and `[[...slug]]` segments.
+ * The `& {}` makes editors show the object instead of this name.
  */
 export type ParseParams<S extends string> = {
   [Seg in Split<ExtractPath<S>, '/'>[number] as
@@ -110,7 +109,7 @@ export type ParseParams<S extends string> = {
   ]: Seg extends `:${infer Rest}` ? ParamValue<Rest> :
     BracketDeclaration<Seg> extends `...${string}` ? string[] :
     ParamValue<BracketDeclaration<Seg>>
-}
+} & {}
 
 /** Value type of a declaration such as `id.number` or `~id.number`. */
 type ParamValue<Declaration extends string> =
@@ -125,7 +124,7 @@ export type ParseSearch<S extends string> = {
   [Param in Split<Split<ExtractQuery<S>, '&'>[number], ';'>[number] as
     StripAnnotations<Param>
   ]: IsOptional<Param> extends true ? TypeMap<ExtractType<Param>> | undefined : TypeMap<ExtractType<Param>>
-}
+} & {}
 
 /**
  * Constructs the fragment object, which will always be a string
@@ -174,7 +173,7 @@ export type AnalyzeInstance<
   readonly errors: ErrorLog[]
   /** Node tree of the input, built on first access. */
   readonly ast: AST<Path>
-  base?: Parser
+  base?: Parser | undefined
 
   /**
    * Returns an array of parameter names declared in the template (without values).
@@ -362,18 +361,47 @@ export type AnalyzeInstance<
 /**
  * Instance where `Path` is `string` (chained bases / `fromBuffer` without a fixed template literal).
  * `base` is recursive so typed chaining works (`fromBuffer`, nested templates).
+ * It names `undefined` so that a template also fits here with `exactOptionalPropertyTypes`,
+ * which `tsc --init` turns on.
  */
 export type AnalyzeChain = Omit<AnalyzeInstance<string, unknown>, 'base'> & {
-  base?: AnalyzeChain
+  base?: AnalyzeChain | undefined
 }
 
 export type AnalyzeNewOptions<P extends string = string> = {
   /** Template used to extract and cast the values of `input`. */
-  base?: AnalyzeChain
+  base?: AnalyzeChain | undefined
   /** AST of `input`, when it was already parsed. */
   ast?: AST<P>
   /** How `input` is read. Default: `'url'` with a base, `'template'` without one. */
   mode?: ParseMode
+}
+
+/** A URL read with a {@link TemplateInstance}: its values have the types that the template declares. */
+export type ParsedUrl<Url extends string = string, Path extends string = string> =
+  AnalyzeInstance<Url, AnalyzeInstance<Path>>
+
+/** What `new Template(path)` returns. */
+export interface TemplateInstance<Path extends string = string>
+  extends Omit<AnalyzeInstance<Path>, 'base' | 'setParser'> {
+  /**
+   * Reads a URL with this template. A value that does not fit is thrown by the getter that
+   * reads it, not here.
+   *
+   * @param url - Full URL, or path and query.
+   */
+  parse<const Url extends string>(url: Url): ParsedUrl<Url, Path>
+}
+
+export interface TemplateConstructor {
+  new <const Path extends string>(input: Path): TemplateInstance<Path>
+
+  /**
+   * Loads a template saved with `getBuffer()`.
+   *
+   * @throws {TypeError} When the buffer holds a URL.
+   */
+  fromBuffer(buffer: Uint8Array): TemplateInstance
 }
 
 export interface AnalyzeConstructor {

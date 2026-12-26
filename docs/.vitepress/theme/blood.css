@@ -1,0 +1,299 @@
+/* The Blood style, after https://blood-lang.org. Every rule needs `html.blood`, which the drop turns on. */
+
+@font-face {
+	font-family: 'Anton';
+	src: url('./fonts/anton.woff2') format('woff2');
+	font-display: swap;
+}
+
+@font-face {
+	font-family: 'OpenMono';
+	src: url('./fonts/openmono-400.woff2') format('woff2');
+	font-weight: 100 500;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: 'OpenMono';
+	src: url('./fonts/openmono-700.woff2') format('woff2');
+	font-weight: 600 900;
+	font-display: swap;
+}
+
+html.blood {
+	--action: #ee2c47;
+	--action-hover: #ff4a62;
+	--action-text: #090909;
+	--tint-0: #ff4059;
+	--tint-1: #ffd8cc;
+	--tint-2: #ff9a7d;
+	--tint-3: #c9848c;
+	--tint-4: #e8e2dc;
+	--tint-5: #b3636f;
+
+	--board-ground: #090909;
+	--board-soft: #b3a5a5;
+	--board-line: #43161d;
+	--board-wrong: #ff4059;
+	--wrong: #fff;
+	--wrong-text: #c00d28;
+
+	--vp-font-family-base: 'OpenMono', ui-monospace, monospace;
+	--vp-font-family-mono: 'OpenMono', ui-monospace, monospace;
+
+	--vp-c-bg: #090909;
+	--vp-c-bg-alt: #0e0607;
+	--vp-c-bg-elv: #14080a;
+	--vp-c-bg-soft: #17090c;
+	--vp-c-divider: #43161d;
+	--vp-c-gutter: #43161d;
+	--vp-c-border: #86303d;
+	--vp-c-text-1: #f3eaea;
+	--vp-c-text-2: #c0b1b1;
+	--vp-c-text-3: #9c8c8c;
+	--vp-c-brand-1: #ff5067;
+	--vp-c-brand-2: #ff8494;
+	--vp-c-brand-3: #dc1f3a;
+	--vp-c-brand-soft: rgb(220 31 58 / 0.22);
+	--vp-code-color: #ff8494;
+	--vp-local-search-highlight-bg: #dc1f3a;
+	--vp-local-search-highlight-text: #090909;
+
+	background: #090909;
+}
+
+html.blood:has(.VPHome) .VPNav {
+	--vp-nav-bg-color: #090909;
+	--vp-nav-screen-bg-color: #090909;
+	--vp-c-bg-elv: #14080a;
+	--vp-c-bg-soft: #17090c;
+	--vp-c-border: #86303d;
+	--vp-c-brand-1: #ff5067;
+	--vp-c-default-soft: #2a0a10;
+	--vp-c-bg: #090909;
+	--vp-c-bg-alt: #17090c;
+	--vp-c-divider: #43161d;
+	--vp-c-gutter: #43161d;
+}
+
+html.blood [data-tint='0'] { --tint: var(--tint-0); }
+html.blood [data-tint='1'] { --tint: var(--tint-1); }
+html.blood [data-tint='2'] { --tint: var(--tint-2); }
+html.blood [data-tint='3'] { --tint: var(--tint-3); }
+html.blood [data-tint='4'] { --tint: var(--tint-4); }
+html.blood [data-tint='5'] { --tint: var(--tint-5); }
+
+/* Now and then blood runs from under the bar, then dries up; after three times it stops for good. */
+html.blood .VPNav::after {
+	content: '';
+	position: absolute;
+	top: 100%;
+	left: 0;
+	right: 0;
+	height: 30px;
+	background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='720' height='30'%3E%3Cpath fill='%23dc1f3a' d='M0 0H720V3C708 3 706 5 700 5S690 3 676 3 668 4 666 12 658 12 656 4 640 3 600 3 594 4 592 20 584 29 581 20 578 4 566 3 520 3 510 5 500 5 490 3 440 3 434 4 432 11 424 11 422 4 410 3 380 3 372 4 370 24 361 30 358 22 356 4 344 3 300 3 292 6 280 6 270 3 214 3 208 4 206 15 197 15 195 4 184 3 150 3 144 5 134 5 128 3 92 3 86 4 84 22 76 28 73 21 70 4 58 3 20 3 0 3 0 3Z'/%3E%3C/svg%3E") repeat-x;
+	filter: drop-shadow(0 3px 5px rgb(220 31 58 / 0.4));
+	transform-origin: top;
+	opacity: 0;
+	animation: ooze 40s 1s ease-in-out 3;
+	pointer-events: none;
+}
+
+@keyframes ooze {
+	0% { opacity: 1; transform: scaleY(0); }
+	9% { opacity: 1; transform: scaleY(1); }
+	13% { opacity: 1; transform: scaleY(1.06); }
+	19%, 100% { opacity: 0; transform: scaleY(1.1); }
+}
+
+/* One colour from side to side: the page behind has a glow. */
+html.blood .VPNav {
+	border-bottom: 1px solid #43161d;
+	background: #090909;
+}
+
+html.blood .VPNav :is(.VPNavBar, .content-body, .wrapper, .VPNavBarTitle) {
+	background: none;
+}
+
+html.blood .VPNav .divider {
+	display: none;
+}
+
+/* The style is always dark, so the switch for the theme has nothing to do. */
+html.blood :is(.VPNavBarAppearance, .VPNavScreenAppearance) {
+	display: none;
+}
+
+html.blood .VPNavBarTitle .title {
+	font: 400 1.75rem 'Anton', sans-serif;
+	letter-spacing: 0;
+	text-transform: uppercase;
+	color: #dc1f3a;
+}
+
+html.blood :is(.hero h1, .vp-doc h1, .vp-doc h2, .VPHome h2) {
+	font-family: 'Anton', sans-serif;
+	font-weight: 400;
+	line-height: 1.12;
+	letter-spacing: 0.005em;
+	text-transform: uppercase;
+}
+
+html.blood .bleed h2 {
+	font: 400 clamp(2.75rem, 1rem + 5vw, 5.5rem)/1.08 'Anton', sans-serif;
+	color: #dc1f3a;
+}
+
+html.blood .hero h1 {
+	font-size: clamp(3.25rem, min(1rem + 5vw, 11vh), 5.6rem);
+	line-height: 1.08;
+	color: #dc1f3a;
+}
+
+html.blood .hero #ranking-title {
+	font: 700 1.125rem/1.3 'OpenMono', monospace;
+	text-transform: none;
+}
+
+html.blood .vp-doc h1 {
+	font-size: 3.25rem;
+	color: #dc1f3a;
+}
+
+html.blood .vp-doc h2 {
+	font-size: 2rem;
+}
+
+html.blood .vp-doc h3 {
+	color: var(--vp-c-brand-1);
+}
+
+/* Stamps, with the rough edge of wet ink. */
+html.blood :is(.ranking .own dt .drop span, .vp-doc h2 em, #ranking-title b, mark) {
+	padding: 0 0.3em;
+	background: #ee2c47;
+	color: #090909;
+	filter: url('#blood-ink');
+	text-decoration: none;
+}
+
+html.blood .own i {
+	background: #dc1f3a;
+	filter: url('#blood-ink');
+}
+
+html.blood :is(.vp-doc table, .vp-doc [class*='language-'], .vp-doc .custom-block) {
+	border-radius: 0;
+}
+
+html.blood .vp-doc [class*='language-'] {
+	border-left: 3px solid #dc1f3a;
+}
+
+html.blood .vp-doc th {
+	background: #2a0a10;
+}
+
+html.blood .VPSidebar .is-active > .item .text {
+	color: #ff5067;
+}
+
+html.blood body {
+	background: radial-gradient(90vw 520px at 70% 0, rgb(120 10 28 / 0.24), transparent) #090909;
+}
+
+/* In the layers, a plate falls on the stack, crushes what is under it, and blood runs out (fluid.ts). */
+html.blood .vp-doc .layers {
+	& .pin {
+		padding-top: calc(var(--vp-nav-height) + 34px);
+	}
+
+	& .sheet {
+		background: #16080b;
+		border-color: #6d1c29;
+		transition: transform 0.42s cubic-bezier(0.7, 0, 1, 0.55), opacity 0.1s, scale 0.5s;
+	}
+
+	& [data-step='0'] .sheet,
+	& [data-step='1'] .sheet,
+	& [data-step='6'] .sheet {
+		transition: transform 0.9s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.4s;
+	}
+
+	& .crushed {
+		scale: 1.035 1.05;
+	}
+
+	& .crushed .part {
+		background: color-mix(in srgb, var(--tint) 14%, #120507) !important;
+		box-shadow: none !important;
+	}
+
+	& .crushed b {
+		opacity: 0;
+	}
+
+	/* Only the plates below give way. The one that fell stays where it hit. */
+	& .hit .sheet.crushed {
+		animation: crush 0.55s cubic-bezier(0.2, 0.8, 0.3, 1);
+	}
+
+	& .hit .object {
+		animation: slam 0.42s linear;
+	}
+
+	& .pillar {
+		transition-duration: 0.2s;
+	}
+
+	/* The camera is still by the time the plate lands. */
+	& .object {
+		transition-duration: 0.4s;
+	}
+
+	& [data-step='6'] .object {
+		transition-duration: 1.2s;
+	}
+}
+
+@keyframes crush {
+	20% { scale: 1.02 1.05; }
+}
+@keyframes slam {
+	25% { translate: 0 6px; }
+}
+
+html.blood .hero .ranking dl > div {
+	grid-template-columns: 11rem minmax(0, 1fr);
+	font-size: 0.875rem;
+}
+
+/* The code theme, in the colours of Blood. */
+html.blood .vp-code span[style*='--shiki-dark:#F97583'] { --shiki-dark: #ff4059 !important; }
+html.blood .vp-code span[style*='--shiki-dark:#B392F0'] { --shiki-dark: #fff !important; }
+html.blood .vp-code span[style*='--shiki-dark:#9ECBFF'] { --shiki-dark: #e8c48f !important; }
+html.blood .vp-code span[style*='--shiki-dark:#79B8FF'] { --shiki-dark: #ffb3a1 !important; }
+html.blood .vp-code span[style*='--shiki-dark:#FFAB70'] { --shiki-dark: #ff9a7d !important; }
+html.blood .vp-code span[style*='--shiki-dark:#85E89D'] { --shiki-dark: #ffb3a1 !important; }
+html.blood .vp-code span[style*='--shiki-dark:#6A737D'] { --shiki-dark: #9c8c8c !important; }
+
+/* These pages have a second bar right under the first. */
+@media (max-width: 1279px) {
+	html.blood:has(.VPLocalNav) .VPNav::after {
+		display: none;
+	}
+}
+
+@media (max-width: 959px) {
+	html.blood .VPNav::after {
+		height: 20px;
+		background-size: auto 20px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	html.blood .VPNav::after {
+		animation: none;
+	}
+}

@@ -1,5 +1,5 @@
 import { Analyze } from '../src'
-import { AST } from '../src/controllers/AST'
+import { AST } from '../src'
 import { expect, describe, it } from 'bun:test'
 
 describe('Controller: Analyze (Utils)', () => {

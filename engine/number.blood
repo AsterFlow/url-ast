@@ -1,0 +1,222 @@
+/// Decimal text to `f64`, rounded to nearest with ties to even. It replaces the parser of `std`, which
+/// weighs 19 KB compressed because of its table of powers.
+namespace urlast.number
+
+const POW10: [f64; 23] = [1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22]
+/// No `f64` needs more digits to be rounded; the rest only says whether the value lies above them.
+const DIGITS: u64 = 800
+
+/// Exact for a plain decimal of at most 15 digits: both operands are exact, so one division rounds once.
+@inline(always)
+@overflow(wrap)
+pub fn short(b: [u8], from: u64, to: u64, mut value: f64) -> bool {
+	let i: u64 = from
+	let negative: bool = false
+	if i < to && (b[i] == '-' || b[i] == '+') { negative = b[i] == '-'; i += 1 }
+	if i >= to || to - i > 16 { return false }
+	let digits: u64 = 0
+	let whole: u64 = 0
+	let point: u64 = to
+	while i < to {
+		let c: u8 = b[i]
+		let x: u8 = c - '0'
+		if x <= 9 { whole = whole * 10 + x.to_u64(); digits += 1 }
+		else if c == '.' && point == to { point = i }
+		else { return false }
+		i += 1
+	}
+	if digits == 0 || digits > 15 { return false }
+	let v: f64 = whole.to_f64()
+	if point < to { v = v / POW10[to - point - 1] }
+	value = if negative { -v } else { v }
+	true
+}
+
+/// `[+-]? (digits [. digits*] | . digits+) ([eE] [+-]? digits+)?`, finite. False when `b` is anything else.
+@inline(never)
+@overflow(wrap)
+pub fn parse(b: [u8], mut value: f64) -> bool {
+	let n: u64 = b.len
+	let i: u64 = 0
+	let negative: bool = n > 0 && b[0] == '-'
+	if n > 0 && (b[0] == '-' || b[0] == '+') { i = 1 }
+	let first: u64 = i
+	let digits: u64 = 0
+	let point: u64 = n
+	// Significant digits, their first 19 as an integer, and the digits after the point.
+	let used: u64 = 0
+	let whole: u64 = 0
+	let after: u64 = 0
+	while i < n {
+		let x: u8 = b[i] - '0'
+		if x <= 9 {
+			digits += 1
+			if used > 0 || x > 0 {
+				if used < 19 { whole = whole * 10 + x.to_u64() }
+				used += 1
+			}
+			if point < n { after += 1 }
+		} else if b[i] == '.' && point == n { point = i }
+		else { break }
+		i += 1
+	}
+	if digits == 0 { return false }
+	let last: u64 = i
+	let exponent: i64 = 0
+	if i < n {
+		if (b[i] | 32u8) != 'e' { return false }
+		i += 1
+		let below: bool = i < n && b[i] == '-'
+		if i < n && (b[i] == '-' || b[i] == '+') { i += 1 }
+		if i == n { return false }
+		while i < n {
+			let x: u8 = b[i] - '0'
+			if x > 9 { return false }
+			if exponent < 1000000000000 { exponent = exponent * 10 + x.to_i64() }
+			i += 1
+		}
+		if below { exponent = -exponent }
+	}
+	exponent -= after.to_i64()
+	let bits: u64 = 0
+	if used > 0 {
+		let size: i64 = used.to_i64() + exponent
+		if size > 310 { return false }
+		if used <= 19 && whole <= 9007199254740992 && exponent >= -22 && exponent <= 22 {
+			let v: f64 = whole.to_f64()
+			v = if exponent < 0 { v / POW10[(-exponent).to_u64()] } else { v * POW10[exponent.to_u64()] }
+			bits = v.to_bits()
+		} else if size > -330 {
+			bits = exact(b[first..last], used, exponent)
+			if (bits >> 52) == 0x7FF { return false }
+		}
+	}
+	if negative { bits = bits | 0x8000000000000000 }
+	value = f64.from_bits(bits)
+	true
+}
+
+/// `a = a * by + plus`, for a number of `len` limbs, lowest first.
+@overflow(wrap)
+priv fn scale(mut a: [u32; 96], mut len: u64, by: u64, plus: u64) {
+	let carry: u64 = plus
+	for i: u64 in 0..len {
+		carry += a[i].to_u64() * by
+		a[i] = carry.to_u32()
+		carry = carry >> 32
+	}
+	if carry != 0 { a[len] = carry.to_u32(); len += 1 }
+}
+
+@overflow(wrap)
+priv fn scale_by_five(mut a: [u32; 96], mut len: u64, times: u64) {
+	let left: u64 = times
+	while left >= 13 { scale(mut a, mut len, 1220703125, 0); left -= 13 }
+	while left > 0 { scale(mut a, mut len, 5, 0); left -= 1 }
+}
+
+@overflow(wrap)
+priv fn bit_length(a: [u32; 96], len: u64) -> u64 { len * 32 - a[len - 1].leading_zeros().to_u64() }
+
+/// Shifts `a` left by `by` bits into `size` limbs.
+@overflow(wrap)
+priv fn shift(mut a: [u32; 96], by: u64, size: u64) {
+	let limbs: u64 = by >> 5
+	let bits: u64 = by & 31
+	let i: u64 = size
+	while i > 0 {
+		i -= 1
+		let high: u64 = if i >= limbs { a[i - limbs].to_u64() } else { 0 }
+		let low: u64 = if i > limbs { a[i - limbs - 1].to_u64() } else { 0 }
+		a[i] = ((((high << 32) | low) << bits) >> 32).to_u32()
+	}
+}
+
+/// Bits of the `f64` nearest to the digits of `b` (`used` significant ones, a point allowed) times ten to `exponent`.
+/// The value is the quotient of two integers, times a power of two; 63 bits of it and the remainder decide the rounding.
+@overflow(wrap)
+priv fn exact(b: [u8], used: u64, exponent: i64) -> u64 {
+	let a: [u32; 96] = [0u32; 96]
+	let a_len: u64 = 0
+	let taken: u64 = 0
+	let above: bool = false
+	for i: u64 in 0..b.len {
+		let x: u8 = b[i] - '0'
+		if x > 9 || (taken == 0 && x == 0) { continue }
+		if taken < DIGITS { scale(mut a, mut a_len, 10, x.to_u64()) } else if x > 0 { above = true }
+		taken += 1
+	}
+	let power: i64 = exponent
+	if used > DIGITS { power += (used - DIGITS).to_i64() }
+	if above { scale(mut a, mut a_len, 10, 1); power -= 1 }
+	let d: [u32; 96] = [0u32; 96]
+	d[0] = 1
+	let d_len: u64 = 1
+	if power >= 0 { scale_by_five(mut a, mut a_len, power.to_u64()) }
+	else { scale_by_five(mut d, mut d_len, (-power).to_u64()) }
+
+	// The divisor fills `m` limbs and the dividend has 63 bits more, so the quotient is two limbs.
+	let a_bits: u64 = bit_length(a, a_len)
+	let d_bits: u64 = bit_length(d, d_len)
+	let m: u64 = d_len
+	if m * 32 + 63 < a_bits { m = (a_bits - 63 + 31) >> 5 }
+	let d_shift: u64 = m * 32 - d_bits
+	let a_shift: u64 = m * 32 + 63 - a_bits
+	shift(mut d, d_shift, m)
+	shift(mut a, a_shift, m + 2)
+	let q: u64 = 0
+	let top: u64 = d[m - 1].to_u64()
+	let next: u64 = if m > 1 { d[m - 2].to_u64() } else { 0 }
+	let j: u64 = 2
+	while j > 0 {
+		j -= 1
+		let head: u64 = (a[j + m].to_u64() << 32) | a[j + m - 1].to_u64()
+		let third: u64 = if j + m >= 2 { a[j + m - 2].to_u64() } else { 0 }
+		let guess: u64 = head / top
+		let left: u64 = head % top
+		while guess > 0xFFFFFFFF || (left <= 0xFFFFFFFF && guess * next > ((left << 32) | third)) { guess -= 1; left += top }
+		let carry: u64 = 0
+		let borrow: u64 = 0
+		for i: u64 in 0..m {
+			carry += guess * d[i].to_u64()
+			let r: u64 = a[i + j].to_u64() - (carry & 0xFFFFFFFF) - borrow
+			a[i + j] = r.to_u32()
+			borrow = (r >> 32) & 1
+			carry = carry >> 32
+		}
+		let r: u64 = a[j + m].to_u64() - carry - borrow
+		a[j + m] = r.to_u32()
+		if ((r >> 32) & 1) != 0 {
+			guess -= 1
+			let back: u64 = 0
+			for i: u64 in 0..m {
+				back += a[i + j].to_u64() + d[i].to_u64()
+				a[i + j] = back.to_u32()
+				back = back >> 32
+			}
+			a[j + m] = (a[j + m].to_u64() + back).to_u32()
+		}
+		q = (q << 32) | guess
+	}
+	let rest: bool = false
+	for i: u64 in 0..m { if a[i] != 0 { rest = true } }
+	round(q, power + d_shift.to_i64() - a_shift.to_i64(), rest)
+}
+
+/// Bits of `q` times two to `scale`; `rest`: the true value is a little above.
+@overflow(wrap)
+priv fn round(q: u64, scale: i64, rest: bool) -> u64 {
+	let zeros: u64 = q.leading_zeros()
+	let m: u64 = q << zeros.to_u32()
+	let exponent: i64 = scale - zeros.to_i64() + 63
+	if exponent > 1023 { return 0x7FF0000000000000 }
+	let cut: u64 = 11
+	if exponent < -1022 { cut = (11 + (-1022 - exponent)).to_u64() }
+	if cut > 64 { return 0 }
+	let kept: u64 = if cut == 64 { 0 } else { m >> cut.to_u32() }
+	let lost: u64 = if cut == 64 { m } else { m & ((1u64 << cut.to_u32()) - 1) }
+	let half: u64 = 1u64 << (cut - 1).to_u32()
+	if lost > half || (lost == half && (rest || (kept & 1) == 1)) { kept += 1 }
+	if exponent < -1022 { return kept }
+	((exponent + 1022).to_u64() << 52) + kept
+}

@@ -23,6 +23,9 @@ export interface ParserAdapter {
   /** Parse the full URL / input string (constructor-level cost) */
   parse(input: string): unknown;
 
+  /** Read the params and the query of a request with a template compiled beforehand */
+  request?(input: string): unknown;
+
   /** Extract path parameters / segments from a URL */
   params?(input: string): unknown;
 

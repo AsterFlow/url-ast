@@ -1,5 +1,6 @@
 import urlParse from 'url-parse';
 import type { ParserAdapter } from '../utils/types.js';
+import { readByHand } from './template.js';
 
 /**
  * Adapter for the `url-parse` library.
@@ -8,6 +9,10 @@ import type { ParserAdapter } from '../utils/types.js';
 export function createUrlParseAdapter(): ParserAdapter {
   return {
     name: 'url-parse',
+    request: (input) => {
+      const { pathname, query } = urlParse(input, true);
+      return readByHand(pathname, query);
+    },
     parse: (input) => urlParse(input, true),
     query: (input) => urlParse(input, true).query,
     fragment: (input) => urlParse(input).hash,

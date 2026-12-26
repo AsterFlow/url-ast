@@ -1,0 +1,153 @@
+/// Layout of a compiled template, and the use of its declarations by a request.
+///
+/// A program is `HEAD` words, then the steps of the path, the declarations (path first) and their lists. Offsets of texts are
+/// byte offsets into the pool, the text answer of the compilation.
+namespace urlast.program
+
+pub const HEAD: u64 = 16
+pub const SEALED: u32 = 0x75726C70
+
+/// Words of the head.
+pub const SEAL: u64 = 0
+/// Path steps, and how many of them lie before the end of the last one with a value.
+pub const STEPS: u64 = 1
+pub const USED: u64 = 2
+pub const DECLS: u64 = 3
+pub const PATH_COUNT: u64 = 4
+pub const TOTAL: u64 = 5
+/// Number of the last request. A declaration that holds the same number has a value already.
+pub const CALL: u64 = 6
+pub const HAS_FRAGMENT: u64 = 7
+pub const HAS_CATCH_ALL: u64 = 8
+
+/// A step takes `STEP` words: kind, then the text (static) or the declaration and the static steps after it.
+pub const STEP: u64 = 4
+pub const STATIC: u32 = 0
+pub const IGNORED: u32 = 1
+pub const PLAIN: u32 = 2
+pub const CATCH_ALL: u32 = 3
+
+pub const DECL: u64 = 16
+pub const KIND: u64 = 0
+pub const FLAGS: u64 = 1
+pub const NAME: u64 = 2
+pub const DEFAULT: u64 = 4
+/// The finished record of the default: first word and words.
+pub const RECORD: u64 = 6
+/// Allowed values of an enum: first word and words, two for each value.
+pub const VARIANTS: u64 = 8
+/// First declaration of the query with this name.
+pub const FIRST: u64 = 10
+pub const STAMP: u64 = 11
+/// Length and first byte of the name, to refuse most other names with one comparison.
+pub const TAG: u64 = 12
+/// The name in UTF-16 units, and the span in the template.
+pub const LABEL: u64 = 13
+
+pub const OPTIONAL: u32 = 1
+pub const HAS_DEFAULT: u32 = 2
+pub const REFUSED_DEFAULT: u32 = 4
+pub const MALFORMED_NAME: u32 = 8
+pub const MALFORMED_DEFAULT: u32 = 16
+
+@inline(always)
+@overflow(wrap)
+pub fn tag(b: [u8], from: u64, to: u64) -> u32 {
+	if to == from { 0 } else { ((to - from).to_u32() << 8) | b[from].to_u32() }
+}
+
+/// Reports a refused value: `v`, or the range `own` of the text answer.
+@inline(never)
+priv fn refuse(t: [u32], pool: [u8], w: u64, r: urlast.cast.Refusal, v: [u8], own: urlast.text.Range, start: u64, end: u64, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, slot: u64) {
+	let log = urlast.errors.Log { at: slot }
+	let _ = urlast.errors.report(mut out, mut text, mut c, mut log, r.kind, start, end, v, b"", b"", b"", own)
+	if r.kind == .EmptyItem || r.kind == .Item {
+		let first: u64 = t[w + VARIANTS].to_u64()
+		urlast.errors.allowed(mut out, mut text, mut c, log, pool, t[first..first + t[w + VARIANTS + 1].to_u64()])
+	}
+	urlast.errors.name(mut out, mut text, mut c, log, pool[t[w + NAME].to_u64()..t[w + NAME + 1].to_u64()])
+}
+
+/// The value `b[from..to]` when it is not plain text nor a short number.
+@inline(never)
+priv fn convert(b: [u8], from: u64, to: u64, coded: bool, t: [u32], pool: [u8], d: u64, start: u64, end: u64, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64, slot: u64) -> bool {
+	let w: u64 = t[DECLS].to_u64() + d * DECL
+	let kind: u32 = t[w + KIND]
+	let first: u64 = t[w + VARIANTS].to_u64()
+	let variants = t[first..first + t[w + VARIANTS + 1].to_u64()]
+	let head: u32 = d.to_u32() << 8
+	if !coded {
+		let r = urlast.cast.value(b[from..to], kind, pool, variants, from, mut out, mut at, head | urlast.answer.INPUT)
+		if r.kind == .None { return true }
+		refuse(t, pool, w, r, b[from + r.from..from + r.to], urlast.text.Range { start: 0, end: 0 }, start, end, mut out, mut text, mut c, slot)
+		return false
+	}
+	let begin = c
+	urlast.text.decode_or_raw(b, from, to, mut text, mut c)
+	if kind == urlast.answer.TEXT {
+		urlast.answer.record(mut out, mut at, head | urlast.answer.DECODED, 0, begin.units.to_u32(), c.units.to_u32())
+		return true
+	}
+	let r = urlast.cast.value(text[begin.at..c.at], kind, pool, variants, begin.units, mut out, mut at, head | urlast.answer.DECODED)
+	if r.kind == .None {
+		if kind == urlast.answer.NUMBER || kind == urlast.answer.BOOLEAN { c = begin }
+		return true
+	}
+	let own = urlast.text.Range { start: begin.at + r.from, end: begin.at + r.to }
+	refuse(t, pool, w, r, b"", own, start, end, mut out, mut text, mut c, slot)
+	false
+}
+
+/// Writes the value `b[from..to]` of declaration `d`, or its refusal at `start..end` (false).
+@inline(always)
+@overflow(wrap)
+pub fn store(b: [u8], from: u64, to: u64, coded: bool, t: [u32], pool: [u8], d: u64, start: u64, end: u64, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64, slot: u64) -> bool {
+	let kind: u32 = t[t[DECLS].to_u64() + d * DECL + KIND]
+	if !coded {
+		if kind == urlast.answer.TEXT {
+			urlast.answer.record(mut out, mut at, d.to_u32() << 8, 0, from.to_u32(), to.to_u32())
+			return true
+		}
+		let number: f64 = 0.0
+		if kind == urlast.answer.NUMBER && urlast.number.short(b, from, to, mut number) {
+			let bits: u64 = number.to_bits()
+			urlast.answer.record(mut out, mut at, (d.to_u32() << 8) | urlast.answer.NUMBER, 0, bits.to_u32(), (bits >> 32).to_u32())
+			return true
+		}
+	}
+	convert(b, from, to, coded, t, pool, d, start, end, mut out, mut text, mut c, mut at, slot)
+}
+
+@inline(never)
+priv fn refuse_absent(t: [u32], pool: [u8], d: u64, end: u64, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, at: u64, slot: u64) {
+	let w: u64 = t[DECLS].to_u64() + d * DECL
+	let none = urlast.text.Range { start: 0, end: 0 }
+	if (t[w + FLAGS] & HAS_DEFAULT) == 0 {
+		let r = urlast.cast.Refusal { kind: .Missing }
+		refuse(t, pool, w, r, pool[t[w + NAME].to_u64()..t[w + NAME + 1].to_u64()], none, end, end, mut out, mut text, mut c, slot)
+		return
+	}
+	let v = pool[t[w + DEFAULT].to_u64()..t[w + DEFAULT + 1].to_u64()]
+	let first: u64 = t[w + VARIANTS].to_u64()
+	let scratch: u64 = at
+	let r = urlast.cast.value(v, t[w + KIND], pool, t[first..first + t[w + VARIANTS + 1].to_u64()], 0, mut out, mut scratch, 0)
+	refuse(t, pool, w, r, v[r.from..r.to], none, 0, 0, mut out, mut text, mut c, slot)
+}
+
+/// Default, omission or refusal (false) of an absent value. `end`: length of the URL.
+@inline(always)
+@overflow(wrap)
+pub fn absent(t: [u32], pool: [u8], d: u64, end: u64, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64, slot: u64) -> bool {
+	let w: u64 = t[DECLS].to_u64() + d * DECL
+	let flags: u32 = t[w + FLAGS]
+	if (flags & (HAS_DEFAULT | REFUSED_DEFAULT)) == HAS_DEFAULT {
+		let from: u64 = t[w + RECORD].to_u64()
+		let words: u64 = t[w + RECORD + 1].to_u64()
+		for k: u64 in 0..words { out[at + k] = t[from + k] }
+		at += words
+		return true
+	}
+	if (flags & (HAS_DEFAULT | OPTIONAL)) == OPTIONAL { return true }
+	refuse_absent(t, pool, d, end, mut out, mut text, mut c, at, slot)
+	false
+}

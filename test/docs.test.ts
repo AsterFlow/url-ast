@@ -1,41 +1,54 @@
-import { expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const root = join(import.meta.dir, '..')
 
-/** The `ts` examples of a document. `console.log(...) // expected`, or a block of `// expected` lines. */
-async function examples(path: string) {
-  const text = await Bun.file(join(root, path)).text()
-  return [...text.matchAll(/^```ts\n([\s\S]*?)^```/gm)].map((match) => match[1]!)
-}
+/** Pages of the site with no complete `ts` example. Any other page must have one. */
+const withoutExamples = ['playground.md', 'guide/browser.md', 'project/contribute.md', 'project/changelog.md']
 
-function expectedOutput(code: string): string[] {
+const pages = [...new Bun.Glob('**/*.md').scanSync(join(root, 'docs'))]
+  .filter((page) => !page.includes('node_modules/') && !withoutExamples.includes(page.replace('pt-BR/', '')))
+  .sort()
+
+/** `console.log(...) // expected`, or a block of `// expected` lines. */
+function expectedOutput(code: string): string {
   return code.split('\n').flatMap((line) => {
     const comment = line.match(/^\/\/ (.*)|console\.log\(.*\) \/\/ (.*)$/)
-    return comment ? [(comment[1] ?? comment[2])!] : []
-  })
+    return comment ? [(comment[1] ?? comment[2])!.replace(/^"(.*)"$/, '$1')] : []
+  }).join('\n')
 }
 
 const compact = (text: string) => text.replace(/\s+/g, ' ').replace(/, (?=[\]}])/g, ' ').replace(/(?<=\[) | (?=\])/g, '').trim()
 
-test.each(['README.md', 'MIGRATION.md', 'docs/api.md'])('the examples of %s compile and print what they say', async (path) => {
-  const directory = await mkdtemp(join(root, 'test/docs-'))
-  try {
-    const files = await examples(path)
-    expect(files.length).toBeGreaterThan(0)
-    for (const [index, code] of files.entries()) {
-      const file = join(directory, `${index}.ts`)
-      await writeFile(file, code.replaceAll('from \'url-ast\'', 'from \'../../src\''))
-      const { stdout, stderr } = Bun.spawnSync(['bun', file], { env: { ...process.env, NO_COLOR: '1' } })
-      expect(stderr.toString()).toBe('')
-      const printed = compact(stdout.toString())
-      expect(printed).toBe(compact(expectedOutput(code).map((line) => line.replace(/^"(.*)"$/, '$1')).join('\n')))
-    }
-    await writeFile(join(directory, 'tsconfig.json'), JSON.stringify({ extends: '../../tsconfig.json', include: ['*.ts'] }))
-    const check = Bun.spawnSync(['bun', 'x', 'tsc', '-p', directory], { cwd: root })
-    expect(check.stdout.toString()).toBe('')
-  } finally {
-    await rm(directory, { recursive: true })
+let directory: string
+beforeAll(async () => {
+  directory = await mkdtemp(join(root, 'test/docs-'))
+})
+afterAll(() => rm(directory, { recursive: true }))
+
+test.each(['README.md', ...pages.map((page) => `docs/${page}`)])('the examples of %s print what they say', async (path) => {
+  const text = await Bun.file(join(root, path)).text()
+  const examples = [...text.matchAll(/^```ts\n([\s\S]*?)^```/gm)].map((match) => match[1]!)
+  expect(examples.length).toBeGreaterThan(0)
+  for (const [index, code] of examples.entries()) {
+    const file = join(directory, `${path.replaceAll('/', '-')}-${index}.ts`)
+    await writeFile(file, code.replaceAll('from \'url-ast\'', 'from \'../../src\''))
+    const { stdout, stderr } = Bun.spawnSync(['bun', file], { env: { ...process.env, NO_COLOR: '1' } })
+    expect(stderr.toString()).toBe('')
+    expect(compact(stdout.toString())).toBe(compact(expectedOutput(code)))
   }
+}, 60_000)
+
+test('the examples compile', async () => {
+  // `tsc --init` turns on exactOptionalPropertyTypes, so the examples must compile with it too.
+  await writeFile(join(directory, 'tsconfig.json'), JSON.stringify({
+    extends: '../../tsconfig.json',
+    compilerOptions: { exactOptionalPropertyTypes: true },
+    include: ['*.ts'],
+  }))
+  const check = Bun.spawnSync(['bun', 'x', 'tsc', '-p', directory], { cwd: root })
+  // `src/` itself is compiled without that option. Details of an error are indented.
+  const errors = check.stdout.toString().split('\n').filter((line) => !/^(src\/|\s|$)/.test(line))
+  expect(errors).toEqual([])
 }, 60_000)

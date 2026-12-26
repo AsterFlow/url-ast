@@ -1,5 +1,6 @@
 import { parse as fqsParse } from 'fast-querystring';
 import type { ParserAdapter } from '../utils/types.js';
+import { cutQuery, readByHand } from './template.js';
 
 /**
  * Adapter for the `fast-querystring` library.
@@ -8,6 +9,10 @@ import type { ParserAdapter } from '../utils/types.js';
 export function createFastQuerystringAdapter(): ParserAdapter {
   return {
     name: 'fast-querystring',
+    request: (input) => {
+      const [pathname, query] = cutQuery(input);
+      return readByHand(pathname, fqsParse(query));
+    },
     parse: (input) => fqsParse(input),
     query: (input) => fqsParse(input),
   };

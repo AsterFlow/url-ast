@@ -1,7 +1,7 @@
 {
   "name": "url-ast",
-  "version": "5.0.0",
-  "description": "Typed URL and route template parser: AST, parameter extraction with type casting and TypeScript inference, on a Rust/WASM engine",
+  "version": "6.0.0-beta.0",
+  "description": "Typed URL and route template parser: AST, parameter extraction with type casting and TypeScript inference, on a WebAssembly engine written in Blood",
   "main": "dist/cjs/index.js",
   "module": "dist/mjs/index.js",
   "types": "dist/types/index.d.ts",
@@ -11,8 +11,7 @@
     "dist",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md",
-    "MIGRATION.md"
+    "CHANGELOG.md"
   ],
   "license": "MIT",
   "author": "Ashu11-A",
@@ -23,7 +22,7 @@
   "bugs": {
     "url": "https://github.com/AsterFlow/url-ast/issues"
   },
-  "homepage": "https://asterflow.github.io/url-ast",
+  "homepage": "https://asterflow.github.io/url-ast/",
   "keywords": [
     "url",
     "parser",
@@ -86,6 +85,7 @@
   "scripts": {
     "benchmark": "bun bench/src/index.ts",
     "benchmark:adversarial": "bun bench/src/adversarial.ts",
+    "benchmark:site": "bun bench/src/index.ts docs/data/numbers.json && bun build bench/src/index.ts --target=node --external url-ast-v4 --outfile=bench/out/node.mjs && node bench/out/node.mjs docs/data/numbers.json",
     "dev": "bun run src/index.ts",
     "test": "bun test",
     "test:fuzz": "FUZZ_ITERATIONS=1000000 bun test hostile-input",
@@ -104,9 +104,8 @@
     "dts-bundle-generator": "^9.5.1",
     "eslint": "^9.39.4",
     "globals": "^16.5.0",
-    "typedoc": "^0.28.18",
-    "typedoc-plugin-markdown": "^4.11.0",
     "typescript": "^6.0.2",
-    "typescript-eslint": "^8.57.2"
+    "typescript-eslint": "^8.57.2",
+    "url-ast-v5": "npm:url-ast@5.0.0"
   }
 }

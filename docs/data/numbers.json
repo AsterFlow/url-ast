@@ -1,0 +1,187 @@
+{
+	"status": "final",
+	"date": "2026-12-26",
+	"machine": "13th Gen Intel(R) Core(TM) i7-13620H, linux x64",
+	"cases": [
+		{
+			"method": "request",
+			"input": "/users/1000/posts/hello-world?page=10&q=searchterm",
+			"runtime": "Bun 1.4.0",
+			"times": {
+				"url-ast": 332,
+				"fast-querystring": 1005,
+				"native-url": 1264,
+				"query-string": 1656,
+				"qs": 1994,
+				"url-parse": 2754,
+				"url-ast@3.0.1 (ts)": 4816,
+				"url-ast@5.0.0": 8042,
+				"url-ast@4.1.3": 16662
+			}
+		},
+		{
+			"method": "request",
+			"input": "/users/1000/posts/hello%20world?page=10&q=caf%C3%A9",
+			"runtime": "Bun 1.4.0",
+			"times": {
+				"url-ast": 592,
+				"fast-querystring": 1098,
+				"native-url": 1376,
+				"query-string": 1610,
+				"qs": 1972,
+				"url-parse": 2925,
+				"url-ast@3.0.1 (ts)": 5216,
+				"url-ast@5.0.0": 8422,
+				"url-ast@4.1.3": 16936
+			}
+		},
+		{
+			"method": "query",
+			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
+			"runtime": "Bun 1.4.0",
+			"times": {
+				"fast-querystring": 406,
+				"url-ast": 592,
+				"native-url": 757,
+				"query-string": 1833,
+				"url-ast@5.0.0": 1859,
+				"qs": 2330,
+				"url-parse": 3753,
+				"url-ast@4.1.3": 5286,
+				"url-ast@3.0.1 (ts)": 5490
+			}
+		},
+		{
+			"method": "parse",
+			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
+			"runtime": "Bun 1.4.0",
+			"times": {
+				"native-url": 149,
+				"fast-querystring": 397,
+				"url-ast": 1708,
+				"query-string": 1887,
+				"qs": 2208,
+				"url-ast@5.0.0": 3411,
+				"url-ast@4.1.3": 3585,
+				"url-parse": 3882,
+				"url-ast@3.0.1 (ts)": 5098
+			}
+		},
+		{
+			"method": "pathname",
+			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
+			"runtime": "Bun 1.4.0",
+			"times": {
+				"native-url": 200,
+				"url-ast": 224,
+				"url-ast@5.0.0": 853,
+				"url-parse": 1650,
+				"url-ast@4.1.3": 4002,
+				"url-ast@3.0.1 (ts)": 5234
+			}
+		},
+		{
+			"method": "hostname",
+			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
+			"runtime": "Bun 1.4.0",
+			"times": {
+				"native-url": 203,
+				"url-ast": 200,
+				"url-ast@5.0.0": 779,
+				"url-parse": 1818,
+				"url-ast@4.1.3": 4233,
+				"url-ast@3.0.1 (ts)": 5177
+			}
+		},
+		{
+			"method": "request",
+			"input": "/users/1000/posts/hello-world?page=10&q=searchterm",
+			"runtime": "Node 26.7.0",
+			"times": {
+				"url-ast": 378,
+				"fast-querystring": 953,
+				"native-url": 1372,
+				"query-string": 2291,
+				"qs": 2324,
+				"url-parse": 3145,
+				"url-ast@3.0.1 (ts)": 4220,
+				"url-ast@5.0.0": 8414,
+				"url-ast@4.1.3": 14528
+			}
+		},
+		{
+			"method": "request",
+			"input": "/users/1000/posts/hello%20world?page=10&q=caf%C3%A9",
+			"runtime": "Node 26.7.0",
+			"times": {
+				"url-ast": 614,
+				"fast-querystring": 1022,
+				"native-url": 1407,
+				"query-string": 2142,
+				"qs": 2206,
+				"url-parse": 3168,
+				"url-ast@3.0.1 (ts)": 4230,
+				"url-ast@5.0.0": 7706,
+				"url-ast@4.1.3": 14320
+			}
+		},
+		{
+			"method": "query",
+			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
+			"runtime": "Node 26.7.0",
+			"times": {
+				"fast-querystring": 515,
+				"url-ast": 611,
+				"native-url": 635,
+				"url-ast@5.0.0": 2077,
+				"query-string": 2353,
+				"qs": 2532,
+				"url-parse": 3558,
+				"url-ast@3.0.1 (ts)": 5240,
+				"url-ast@4.1.3": 5736
+			}
+		},
+		{
+			"method": "parse",
+			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
+			"runtime": "Node 26.7.0",
+			"times": {
+				"native-url": 405,
+				"fast-querystring": 525,
+				"url-ast": 1687,
+				"query-string": 2445,
+				"qs": 2532,
+				"url-parse": 3706,
+				"url-ast@4.1.3": 3591,
+				"url-ast@5.0.0": 3806,
+				"url-ast@3.0.1 (ts)": 5018
+			}
+		},
+		{
+			"method": "pathname",
+			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
+			"runtime": "Node 26.7.0",
+			"times": {
+				"url-ast": 185,
+				"native-url": 410,
+				"url-ast@5.0.0": 780,
+				"url-parse": 1628,
+				"url-ast@4.1.3": 4467,
+				"url-ast@3.0.1 (ts)": 5510
+			}
+		},
+		{
+			"method": "hostname",
+			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
+			"runtime": "Node 26.7.0",
+			"times": {
+				"url-ast": 180,
+				"native-url": 420,
+				"url-ast@5.0.0": 740,
+				"url-parse": 1680,
+				"url-ast@4.1.3": 3955,
+				"url-ast@3.0.1 (ts)": 5117
+			}
+		}
+	]
+}

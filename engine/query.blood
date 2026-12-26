@@ -1,0 +1,154 @@
+/// The query of a URL: pairs separated by `&`, each split at its first `=`. Pairs without a key are ignored.
+namespace urlast.query
+
+/// Whether the key `b[from..to]` is the name of the declaration at word `w`.
+@inline(always)
+@overflow(wrap)
+priv fn is_name(b: [u8], from: u64, to: u64, tag: u32, t: [u32], pool: [u8], w: u64) -> bool {
+	if t[w + urlast.program.TAG] != tag { return false }
+	let k: u64 = t[w + urlast.program.NAME].to_u64()
+	let i: u64 = from
+	while i < to {
+		if b[i] != pool[k] { return false }
+		i += 1
+		k += 1
+	}
+	true
+}
+
+/// The declaration named by the key `b[from..to]`, looked for from `start` on and then from the first one, or `total`.
+@inline(always)
+@overflow(wrap)
+priv fn find_name(b: [u8], from: u64, to: u64, t: [u32], pool: [u8], start: u64) -> u64 {
+	let decls: u64 = t[urlast.program.DECLS].to_u64()
+	let paths: u64 = t[urlast.program.PATH_COUNT].to_u64()
+	let total: u64 = t[urlast.program.TOTAL].to_u64()
+	let tag: u32 = urlast.program.tag(b, from, to)
+	let d: u64 = start
+	for _: u64 in paths..total {
+		if is_name(b, from, to, tag, t, pool, decls + d * urlast.program.DECL) { return d }
+		d += 1
+		if d == total { d = paths }
+	}
+	total
+}
+
+@inline(never)
+priv fn find_coded(b: [u8], from: u64, to: u64, t: [u32], pool: [u8], start: u64, mut text: [u8], c: urlast.text.Cursor) -> u64 {
+	let end = c
+	urlast.text.decode_or_raw(b, from, to, mut text, mut end)
+	find_name(text, c.at, end.at, t, pool, start)
+}
+
+/// Where an item lies: its key, the start of its value, and which of them have an escape. The value ends where the scan stops.
+priv struct Item { key: u64, key_end: u64, from: u64, is_key_coded: bool, is_value_coded: bool }
+
+/// Reads the item after the delimiter at `s.i`.
+@inline(always)
+@overflow(wrap)
+priv fn next_item(b: [u8], n: u64, mut s: urlast.text.Scan) -> Item {
+	s.i += 1
+	let key: u64 = s.i
+	s.seen = 0
+	urlast.text.skip(b, n, mut s, urlast.text.AMP | urlast.text.EQUALS | urlast.text.HASH)
+	let key_end: u64 = s.i
+	let is_key_coded: bool = (s.seen & urlast.text.PERCENT) != 0
+	let from: u64 = key_end
+	s.seen = 0
+	if s.i < n && b[s.i] == '=' {
+		s.i += 1
+		from = s.i
+		urlast.text.skip(b, n, mut s, urlast.text.AMP | urlast.text.HASH)
+	}
+	Item { key: key, key_end: key_end, from: from, is_key_coded: is_key_coded, is_value_coded: (s.seen & urlast.text.PERCENT) != 0 }
+}
+
+/// Writes the declared values of the query that starts at `s.i`. False when one is refused.
+@overflow(wrap)
+pub fn values(b: [u8], n: u64, mut s: urlast.text.Scan, mut t: [u32], pool: [u8], mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64) -> bool {
+	let decls: u64 = t[urlast.program.DECLS].to_u64()
+	let paths: u64 = t[urlast.program.PATH_COUNT].to_u64()
+	let total: u64 = t[urlast.program.TOTAL].to_u64()
+	let call: u32 = t[urlast.program.CALL] + 1
+	if call == 0 {
+		for d: u64 in paths..total { t[decls + d * urlast.program.DECL + urlast.program.STAMP] = 0 }
+		call = 1
+	}
+	t[urlast.program.CALL] = call
+	// Values usually come in the order of their declarations.
+	let next: u64 = paths
+	if s.i < n && b[s.i] == '?' {
+		loop {
+			let item = next_item(b, n, mut s)
+			if item.key_end > item.key {
+				let found: u64 = if item.is_key_coded { find_coded(b, item.key, item.key_end, t, pool, next, mut text, c) } else { find_name(b, item.key, item.key_end, t, pool, next) }
+				if found < total {
+					let d: u64 = t[decls + found * urlast.program.DECL + urlast.program.FIRST].to_u64()
+					let stamp: u64 = decls + d * urlast.program.DECL + urlast.program.STAMP
+					let record: u64 = at
+					if !urlast.program.store(b, item.from, s.i, item.is_value_coded, t, pool, d, item.key, s.i, mut out, mut text, mut c, mut at, urlast.answer.SEARCH_REFUSAL) { return false }
+					// The items of a repeated list are added to the first ones.
+					if t[stamp] == call && (out[record] & 15) == urlast.answer.ITEMS { out[record] = out[record] + 1 }
+					t[stamp] = call
+					next = found + 1
+					if next == total { next = paths }
+				}
+			}
+			if s.i >= n || b[s.i] != '&' { break }
+		}
+	}
+	for d: u64 in paths..total {
+		let w: u64 = decls + d * urlast.program.DECL
+		let stamp: u64 = decls + t[w + urlast.program.FIRST].to_u64() * urlast.program.DECL + urlast.program.STAMP
+		if t[stamp] == call { continue }
+		if !urlast.program.absent(t, pool, d, n, mut out, mut text, mut c, mut at, urlast.answer.SEARCH_REFUSAL) { return false }
+		if (t[w + urlast.program.FLAGS] & urlast.program.HAS_DEFAULT) != 0 { t[stamp] = call }
+	}
+	true
+}
+
+/// Writes one pair, decoded, and whether its key came before; or the error of its malformed escape.
+@overflow(wrap)
+pub fn pair(b: [u8], key: urlast.text.Range, is_key_coded: bool, value: urlast.text.Range, is_value_coded: bool, start: u64, end: u64, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64, mut log: urlast.errors.Log, keys: urlast.keys.Table) {
+	let begin = c
+	out[at] = 0
+	urlast.answer.set_range(mut out, at + 1, key.start, key.end)
+	urlast.answer.set_range(mut out, at + 3, value.start, value.end)
+	if is_key_coded {
+		if !urlast.text.decode(b, key.start, key.end, mut text, mut c) {
+			urlast.errors.plain(mut out, mut text, mut c, mut log, .KeyEscape, start, end)
+			return
+		}
+		out[at] = 1
+		urlast.answer.set_range(mut out, at + 1, begin.units, c.units)
+	}
+	let key_end: u64 = c.at
+	if is_value_coded {
+		let from: u64 = c.units
+		if !urlast.text.decode(b, value.start, value.end, mut text, mut c) {
+			c = begin
+			urlast.errors.plain(mut out, mut text, mut c, mut log, .ValueEscape, start, end)
+			return
+		}
+		out[at] = out[at] | 2
+		urlast.answer.set_range(mut out, at + 3, from, c.units)
+	}
+	let turn: u32 = if is_key_coded { urlast.keys.turn(text, begin.at, key_end, b, true, mut out, keys) } else { urlast.keys.turn(b, key.start, key.end, text, false, mut out, keys) }
+	out[at] = out[at] | (turn << 2)
+	at += 5
+}
+
+/// Writes every pair of the query that starts at `s.i`.
+@overflow(wrap)
+pub fn pairs(b: [u8], n: u64, mut s: urlast.text.Scan, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64, mut log: urlast.errors.Log) {
+	if s.i >= n || b[s.i] != '?' { return }
+	// A pair takes a character and a delimiter at least.
+	let keys = urlast.keys.table(mut out, (n - s.i) / 2 + 1)
+	loop {
+		let item = next_item(b, n, mut s)
+		if item.key_end > item.key {
+			pair(b, urlast.text.Range { start: item.key, end: item.key_end }, item.is_key_coded, urlast.text.Range { start: item.from, end: s.i }, item.is_value_coded, item.key, s.i, mut out, mut text, mut c, mut at, mut log, keys)
+		}
+		if s.i >= n || b[s.i] != '&' { break }
+	}
+}

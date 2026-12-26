@@ -1,6 +1,6 @@
 import { expect, describe, it } from 'bun:test'
-import { Node } from '../src/controllers/Node'
-import { ContentTypes, InternalExpression } from '../src/types/node'
+import { Node } from '../src'
+import { ContentTypes, InternalExpression } from '../src'
 
 describe('Controller: Node', () => {
   it('should create a new Node with default values', () => {

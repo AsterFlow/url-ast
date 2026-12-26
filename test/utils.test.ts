@@ -1,62 +1,59 @@
 import { expect, describe, it } from 'bun:test'
-import decodeURIComponentUTF8 from '../src/utils/decodeURL'
-import { stripAnsi, pad, renderTable, colorizePath } from '../src/utils/table'
-import { AnsiColor, colorize } from '../src/utils/colors'
+import { Analyze, AST, ErrorLog, Node } from '../src'
 
-describe('Utils: decodeURL', () => {
-  it('should return null for invalid hex characters', () => {
-    expect(decodeURIComponentUTF8('%ZZ')).toBeNull()
+const template = new Analyze('/:value')
+const decode = (text: string) => new Analyze(`/${text}`, template).getParams().value
+const stripAnsi = (text: string) => Bun.stripANSI(text)
+
+describe('Decoding of escapes', () => {
+  it('should keep the text of invalid hex characters', () => {
+    expect(decode('%ZZ')).toBe('%ZZ')
   })
 
   it('should decode 2-byte UTF-8 sequences', () => {
-    // '¢' is %C2%A2
-    expect(decodeURIComponentUTF8('%C2%A2')).toBe('¢')
+    expect(decode('%C2%A2')).toBe('¢')
   })
 
   it('should decode 3-byte UTF-8 sequences', () => {
-    // '€' is %E2%82%AC
-    expect(decodeURIComponentUTF8('%E2%82%AC')).toBe('€')
+    expect(decode('%E2%82%AC')).toBe('€')
   })
 
   it('should decode 4-byte UTF-8 sequences', () => {
-    // '𐍈' is %F0%90%8D%88
-    expect(decodeURIComponentUTF8('%F0%90%8D%88')).toBe('𐍈')
+    expect(decode('%F0%90%8D%88')).toBe('𐍈')
   })
 
-  it('should return null for invalid UTF-8 sequences (REJECT state)', () => {
+  it('should keep the text of invalid UTF-8 sequences', () => {
     // Invalid start byte
-    expect(decodeURIComponentUTF8('%FF')).toBeNull()
+    expect(decode('%FF')).toBe('%FF')
     // Incomplete sequence
-    expect(decodeURIComponentUTF8('%C2')).toBeNull()
+    expect(decode('%C2')).toBe('%C2')
   })
-  
-  it('should return null if sequence is interrupted', () => {
+
+  it('should keep the text when a sequence is interrupted', () => {
     // %C2 followed by something not %
-    expect(decodeURIComponentUTF8('%C2abc')).toBeNull()
+    expect(decode('%C2abc')).toBe('%C2abc')
   })
 })
 
-describe('Utils: table', () => {
-  it('should remove ANSI codes when using stripAnsi', () => {
-    const colored = colorize('test', AnsiColor.Red)
-    expect(stripAnsi(colored)).toBe('test')
+describe('Text for a terminal', () => {
+  it('should color an error only when the input is given', () => {
+    const error = new ErrorLog('E_TEST', 'wrong', 1, 3)
+    expect(error.toString()).toBe('ErrorLog [E_TEST]: wrong')
+    expect(error.toString('/ab')).toBe('\x1b[31mError [E_TEST] at col 1: wrong\n/ab\n ^^\x1b[0m')
   })
 
-  it('should handle text longer than width when using pad()', () => {
-    expect(pad('hello world', 5)).toBe('hello world')
+  it('should align the columns of a table without counting the colors', () => {
+    const [table] = stripAnsi(new AST('/a-much-longer-segment/b').toString()).split('\n\n')
+    expect(new Set(table!.split('\n').map((line) => line.length)).size).toBe(1)
   })
 
-  it('should handle missing row values when using renderTable()', () => {
-    const rows = [{ a: '1', b: '2' }, { a: '3' }] as any[]
-    const headers = { a: 'A', b: 'B' }
-    const output = renderTable(rows, headers)
-    expect(output).toContain('-') // Default for missing value
+  it('should show "-" for a node that is not optional', () => {
+    expect(stripAnsi(new AST('/a').toString())).toContain('-')
   })
 
-  it('should handle nodes with unknown expressions when using colorizePath()', () => {
-    const input = 'abc'
-    const nodes = [{ start: 0, end: 3, expression: 999 }]
-    const output = colorizePath(input, nodes)
-    expect(stripAnsi(output)).toBe('abc')
+  it('should print nodes with unknown expressions', () => {
+    const printed = stripAnsi(new AST('abc', { nodes: [new Node(0, 999 as never, 0, 3)] }).toString())
+    expect(printed).toContain('Unknown')
+    expect(printed).toEndWith('Path: abc')
   })
 })

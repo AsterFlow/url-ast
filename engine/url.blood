@@ -1,0 +1,290 @@
+/// Concrete URLs: origin, path segments and the values that a template takes from them.
+/// Only the delimiters of RFC 3986 have a meaning here.
+namespace urlast.url
+
+priv fn is_scheme(c: u8) -> bool {
+	let l: u8 = c | 32u8
+	(l >= 'a' && l <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
+}
+
+/// Writes `scheme://userinfo@host:port`, or the `host:port` of an input without a leading `/`. Returns where the path starts.
+@overflow(wrap)
+priv fn origin(b: [u8], n: u64, mut out: [u32]) -> u64 {
+	let start: u64 = 0
+	while start < n && is_scheme(b[start]) { start += 1 }
+	if start > 0 && start + 2 < n && b[start] == ':' && b[start + 1] == '/' && b[start + 2] == '/' {
+		urlast.answer.set_range(mut out, urlast.answer.PROTOCOL, 0, start)
+		start += 3
+	} else {
+		start = 0
+	}
+	let host: u64 = start
+	let end: u64 = start
+	while end < n && b[end] != '/' && b[end] != '?' && b[end] != '#' {
+		if b[end] == '@' { host = end + 1 }
+		end += 1
+	}
+	// An IPv6 address is written between brackets and holds `:` itself.
+	let literal: u64 = host
+	if host < end && b[host] == '[' {
+		literal = urlast.text.find(b, host, end, ']')
+		if literal == end { literal = host }
+	}
+	let host_end: u64 = urlast.text.find(b, literal, end, ':')
+	if host_end > host { urlast.answer.set_range(mut out, urlast.answer.HOST, host, host_end) }
+	if host_end + 1 < end { urlast.answer.set_range(mut out, urlast.answer.PORT, host_end + 1, end) }
+	end
+}
+
+/// Path segments by position. The leading slash and one trailing slash delimit nothing.
+@overflow(wrap)
+priv fn count_segments(b: [u8], path: u64, path_end: u64) -> u64 {
+	let from: u64 = path
+	let to: u64 = path_end
+	if from < to && b[from] == '/' { from += 1 }
+	if to > from && b[to - 1] == '/' { to -= 1 }
+	if from == to { return 0 }
+	let count: u64 = 1
+	for i: u64 in from..to { if b[i] == '/' { count += 1 } }
+	count
+}
+
+/// The segment that starts at `pos`, and the segments of the path.
+priv struct Walk { pos: u64, index: u64 = 0, total: u64, end: u64 }
+
+priv fn walk(b: [u8], path: u64, path_end: u64) -> Walk {
+	let pos: u64 = if path < path_end && b[path] == '/' { path + 1 } else { path }
+	Walk { pos: pos, total: count_segments(b, path, path_end), end: path_end }
+}
+
+/// End of the current segment. Moves to the next one.
+@inline(always)
+@overflow(wrap)
+priv fn advance(b: [u8], mut w: Walk) -> u64 {
+	let end: u64 = urlast.text.find(b, w.pos, w.end, '/')
+	w.pos = std.num.min(end + 1, w.end)
+	w.index += 1
+	end
+}
+
+/// Writes the list of a catch-all: every segment that is not empty, except the last `reserved` ones.
+@overflow(wrap)
+priv fn gather(b: [u8], mut w: Walk, reserved: u64, d: u64, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64) {
+	let last: u64 = if w.total > reserved { w.total - reserved } else { 0 }
+	let first: u64 = w.pos
+	let item: u64 = at + 4
+	let write: u64 = item
+	while w.index < last {
+		let from: u64 = w.pos
+		let to: u64 = advance(b, mut w)
+		if to > from {
+			urlast.answer.set_range(mut out, write, from, to)
+			write += 2
+		}
+	}
+	let source: u32 = urlast.answer.INPUT
+	if urlast.text.find(b, first, w.pos, '%') < w.pos {
+		source = urlast.answer.DECODED
+		let k: u64 = item
+		while k < write {
+			let from: u64 = c.units
+			urlast.text.decode_or_raw(b, out[k].to_u64(), out[k + 1].to_u64(), mut text, mut c)
+			urlast.answer.set_range(mut out, k, from, c.units)
+			k += 2
+		}
+	}
+	let count: u64 = (write - item) >> 1
+	urlast.answer.record(mut out, mut at, (d.to_u32() << 8) | source | urlast.answer.ITEMS, count.to_u32(), 0, 0)
+	at = item + urlast.answer.rows(count)
+}
+
+/// Writes the path params of a template without a catch-all. False when one is refused. Static text is not compared.
+@inline(always)
+@overflow(wrap)
+priv fn plain_params(b: [u8], n: u64, mut s: urlast.text.Scan, t: [u32], pool: [u8], mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64) -> bool {
+	if s.i < n && b[s.i] == '/' { s.i += 1 }
+	let step: u64 = urlast.program.HEAD
+	let end: u64 = step + urlast.program.STEP * t[urlast.program.USED].to_u64()
+	while step < end {
+		let from: u64 = s.i
+		s.seen = 0
+		urlast.text.skip(b, n, mut s, urlast.text.SLASH | urlast.text.QUERY | urlast.text.HASH)
+		if t[step] == urlast.program.PLAIN {
+			let d: u64 = t[step + 1].to_u64()
+			if s.i > from {
+				if !urlast.program.store(b, from, s.i, (s.seen & urlast.text.PERCENT) != 0, t, pool, d, from, s.i, mut out, mut text, mut c, mut at, urlast.answer.PARAMS_REFUSAL) { return false }
+			} else if !urlast.program.absent(t, pool, d, n, mut out, mut text, mut c, mut at, urlast.answer.PARAMS_REFUSAL) { return false }
+		}
+		// At the end of the path the position stays, so the remaining segments read as empty.
+		if s.i < n && b[s.i] == '/' { s.i += 1 }
+		step += urlast.program.STEP
+	}
+	true
+}
+
+/// The same for a template with a catch-all, which must know the number of segments first.
+@inline(never)
+@overflow(wrap)
+priv fn all_params(b: [u8], n: u64, path: u64, path_end: u64, t: [u32], pool: [u8], mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64) -> bool {
+	let w = walk(b, path, path_end)
+	let step: u64 = urlast.program.HEAD
+	let end: u64 = step + urlast.program.STEP * t[urlast.program.USED].to_u64()
+	while step < end {
+		let d: u64 = t[step + 1].to_u64()
+		if t[step] == urlast.program.CATCH_ALL {
+			gather(b, mut w, t[step + 2].to_u64(), d, mut out, mut text, mut c, mut at)
+		} else {
+			let from: u64 = w.pos
+			let to: u64 = advance(b, mut w)
+			if t[step] == urlast.program.PLAIN {
+				if to > from {
+					let coded: bool = urlast.text.find(b, from, to, '%') < to
+					if !urlast.program.store(b, from, to, coded, t, pool, d, from, to, mut out, mut text, mut c, mut at, urlast.answer.PARAMS_REFUSAL) { return false }
+				} else if !urlast.program.absent(t, pool, d, n, mut out, mut text, mut c, mut at, urlast.answer.PARAMS_REFUSAL) { return false }
+			}
+		}
+		step += urlast.program.STEP
+	}
+	true
+}
+
+/// Writes the path params as text. False when the path does not match the template.
+@inline(never)
+@overflow(wrap)
+priv fn static_props(b: [u8], path: u64, path_end: u64, t: [u32], pool: [u8], mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor, mut at: u64) -> bool {
+	let w = walk(b, path, path_end)
+	let step: u64 = urlast.program.HEAD
+	let end: u64 = step + urlast.program.STEP * t[urlast.program.STEPS].to_u64()
+	while step < end {
+		let kind: u32 = t[step]
+		let d: u64 = t[step + 1].to_u64()
+		if kind == urlast.program.CATCH_ALL {
+			gather(b, mut w, t[step + 2].to_u64(), d, mut out, mut text, mut c, mut at)
+			step += urlast.program.STEP
+			continue
+		}
+		if kind != urlast.program.IGNORED && w.index >= w.total { return false }
+		let from: u64 = w.pos
+		let to: u64 = advance(b, mut w)
+		if kind != urlast.program.IGNORED {
+			if kind == urlast.program.PLAIN && to == from { return false }
+			let coded: bool = urlast.text.find(b, from, to, '%') < to
+			let begin = c
+			if coded { urlast.text.decode_or_raw(b, from, to, mut text, mut c) }
+			if kind == urlast.program.STATIC {
+				let expected = pool[d..t[step + 2].to_u64()]
+				let is_same: bool = if coded { urlast.text.same(text[begin.at..c.at], expected) } else { urlast.text.same(b[from..to], expected) }
+				if !is_same { return false }
+				c = begin
+			} else if coded {
+				urlast.answer.record(mut out, mut at, (d.to_u32() << 8) | urlast.answer.DECODED, 0, begin.units.to_u32(), c.units.to_u32())
+			} else {
+				urlast.answer.record(mut out, mut at, d.to_u32() << 8, 0, from.to_u32(), to.to_u32())
+			}
+		}
+		step += urlast.program.STEP
+	}
+	w.index == w.total
+}
+
+/// What a caller asks for.
+pub const WANT_PARAMS: u32 = 1
+pub const WANT_SEARCH: u32 = 2
+pub const WANT_STATIC: u32 = 4
+pub const WANT_FRAGMENT: u32 = 8
+
+@inline(always)
+priv fn has_origin(b: [u8], n: u64) -> bool { n > 0 && b[0] != '/' && b[0] != '?' && b[0] != '#' && b[0] != '*' }
+
+/// Writes the pathname. An empty path is `/`.
+@inline(always)
+priv fn pathname(path: u64, path_end: u64, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor) -> u32 {
+	if path_end > path { urlast.answer.set_range(mut out, urlast.answer.PATHNAME, path, path_end); return 0 }
+	urlast.answer.set_range(mut out, urlast.answer.PATHNAME, c.units, c.units + 1)
+	urlast.text.put(mut text, mut c, '/')
+	urlast.answer.PATHNAME_IN_TEXT
+}
+
+/// Writes the fragment after the `#` at `hash`. A malformed escape leaves the raw text.
+pub fn fragment(b: [u8], n: u64, hash: u64, mut out: [u32], mut text: [u8], mut c: urlast.text.Cursor) -> u32 {
+	if urlast.text.find(b, hash, n, '%') == n {
+		urlast.answer.set_range(mut out, urlast.answer.FRAGMENT, hash + 1, n)
+		return 0
+	}
+	let from: u64 = c.units
+	urlast.text.decode_or_raw(b, hash + 1, n, mut text, mut c)
+	urlast.answer.set_range(mut out, urlast.answer.FRAGMENT, from, c.units)
+	urlast.answer.FRAGMENT_IN_TEXT
+}
+
+/// Answers the URL `b[0..n]` for the template `t`. Returns the flags.
+@overflow(wrap)
+pub fn request(b: [u8], n: u64, units: u64, mut t: [u32], pool: [u8], want: u32, mut out: [u32], mut text: [u8]) -> u32 {
+	urlast.answer.open(mut out)
+	assert t[urlast.program.SEAL] == urlast.program.SEALED
+	let c = urlast.text.Cursor {}
+	let flags: u32 = 0
+	let at: u64 = urlast.answer.RECORDS
+	let path: u64 = if has_origin(b, n) { origin(b, n, mut out) } else { 0 }
+	let s = urlast.text.Scan { i: path }
+	let take: bool = (want & WANT_PARAMS) != 0
+	if take && t[urlast.program.USED] > 0 && t[urlast.program.HAS_CATCH_ALL] == 0 {
+		if !plain_params(b, n, mut s, t, pool, mut out, mut text, mut c, mut at) { flags = flags | urlast.answer.PARAMS_REFUSED }
+	}
+	urlast.text.skip(b, n, mut s, urlast.text.QUERY | urlast.text.HASH)
+	let path_end: u64 = s.i
+	flags = flags | pathname(path, path_end, mut out, mut text, mut c)
+	if take && t[urlast.program.HAS_CATCH_ALL] != 0 {
+		if !all_params(b, n, path, path_end, t, pool, mut out, mut text, mut c, mut at) { flags = flags | urlast.answer.PARAMS_REFUSED }
+	}
+	urlast.answer.set_range(mut out, urlast.answer.PARAMS, urlast.answer.RECORDS, at)
+	if (want & WANT_STATIC) != 0 {
+		let first: u64 = at
+		if static_props(b, path, path_end, t, pool, mut out, mut text, mut c, mut at) { flags = flags | urlast.answer.HAS_STATIC } else { at = first }
+		urlast.answer.set_range(mut out, urlast.answer.STATIC, first, at)
+	}
+	if (want & WANT_SEARCH) != 0 {
+		let first: u64 = at
+		if t[urlast.program.TOTAL] > t[urlast.program.PATH_COUNT] {
+			if !urlast.query.values(b, n, mut s, mut t, pool, mut out, mut text, mut c, mut at) { flags = flags | urlast.answer.SEARCH_REFUSED }
+		}
+		urlast.answer.set_range(mut out, urlast.answer.SEARCH, first, at)
+	}
+	if (want & WANT_FRAGMENT) != 0 {
+		urlast.text.skip(b, n, mut s, urlast.text.HASH)
+		if s.i + 1 < n {
+			flags = flags | fragment(b, n, s.i, mut out, mut text, mut c)
+			if t[urlast.program.HAS_FRAGMENT] != 0 { flags = flags | urlast.answer.HAS_FRAGMENT }
+		}
+	}
+	out[urlast.answer.FLAGS] = flags
+	out[urlast.answer.TEXT_BYTES] = c.at.to_u32()
+	if n != units { urlast.answer.widen(b[0..n], mut out, true) }
+	flags
+}
+
+/// Answers the URL `b[0..n]` without a template. Returns the flags.
+@overflow(wrap)
+pub fn read(b: [u8], n: u64, units: u64, want: u32, mut out: [u32], mut text: [u8]) -> u32 {
+	urlast.answer.open(mut out)
+	let c = urlast.text.Cursor {}
+	let path: u64 = if has_origin(b, n) { origin(b, n, mut out) } else { 0 }
+	let s = urlast.text.Scan { i: path }
+	urlast.text.skip(b, n, mut s, urlast.text.QUERY | urlast.text.HASH)
+	let flags: u32 = pathname(path, s.i, mut out, mut text, mut c)
+	let at: u64 = urlast.answer.SECOND_LIST
+	let log = urlast.errors.Log { at: urlast.answer.LIST }
+	if (want & WANT_SEARCH) != 0 {
+		urlast.query.pairs(b, n, mut s, mut out, mut text, mut c, mut at, mut log)
+	}
+	urlast.answer.set_range(mut out, urlast.answer.SEARCH, urlast.answer.SECOND_LIST, at)
+	urlast.answer.set_range(mut out, urlast.answer.SEARCH_ERRORS, log.at, log.count)
+	if (want & WANT_FRAGMENT) != 0 {
+		urlast.text.skip(b, n, mut s, urlast.text.HASH)
+		if s.i + 1 < n { flags = flags | fragment(b, n, s.i, mut out, mut text, mut c) }
+	}
+	out[urlast.answer.FLAGS] = flags
+	out[urlast.answer.TEXT_BYTES] = c.at.to_u32()
+	if n != units { urlast.answer.widen(b[0..n], mut out, false) }
+	flags
+}

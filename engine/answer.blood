@@ -1,0 +1,174 @@
+/// Layout of the word answer, its records, and the change of byte offsets into UTF-16 offsets.
+namespace urlast.answer
+
+pub const FLAGS: u64 = 0
+pub const TEXT_BYTES: u64 = 1
+/// First word of a field; the bit of the field in the flags says that it is in the text answer.
+pub const PROTOCOL: u64 = 2
+pub const HOST: u64 = 4
+pub const PORT: u64 = 6
+pub const PATHNAME: u64 = 8
+pub const FRAGMENT: u64 = 10
+pub const PARAMS: u64 = 12
+pub const SEARCH: u64 = 14
+pub const STATIC: u64 = 16
+pub const ERRORS: u64 = 18
+pub const NODES: u64 = 20
+pub const NAMES: u64 = 22
+pub const PROGRAM: u64 = 24
+pub const SEARCH_ERRORS: u64 = 26
+pub const BOUNDS: u64 = 28
+/// A number that nobody outside can know, for the table of `keys.blood`.
+pub const SECRET: u64 = 30
+pub const SEAL: u64 = 31
+
+/// Where the sections start: the two refusals of a request, then its records; or two full error lists, then the rest.
+pub const PARAMS_REFUSAL: u64 = 32
+pub const SEARCH_REFUSAL: u64 = 40
+pub const RECORDS: u64 = 48
+pub const LIST: u64 = 32
+pub const SECOND_LIST: u64 = 544
+pub const BODY: u64 = 1056
+
+pub const PATHNAME_IN_TEXT: u32 = 8
+pub const FRAGMENT_IN_TEXT: u32 = 16
+pub const IS_DYNAMIC: u32 = 256
+pub const HAS_FRAGMENT: u32 = 1024
+pub const PARAMS_REFUSED: u32 = 2048
+pub const SEARCH_REFUSED: u32 = 4096
+pub const HAS_STATIC: u32 = 8192
+
+pub const TEXT: u32 = 0
+pub const NUMBER: u32 = 1
+pub const BOOLEAN: u32 = 2
+pub const ITEMS: u32 = 3
+pub const MORE: u32 = 4
+
+/// Sources of a record.
+pub const INPUT: u32 = 0
+pub const DECODED: u32 = 16
+pub const TEMPLATE: u32 = 32
+
+const SEALED: u32 = 0x75726C36
+
+pub fn seal(mut out: [u32], secret: u32) {
+	out[SECRET] = secret
+	out[SEAL] = SEALED
+}
+
+/// Clears the header. Stops the engine when its memory was overwritten.
+@inline(always)
+pub fn open(mut out: [u32]) {
+	assert out[SEAL] == SEALED
+	for i: u64 in 0..22 { out[i] = 0 }
+}
+
+@inline(always)
+pub fn set_range(mut out: [u32], at: u64, from: u64, to: u64) {
+	out[at] = from.to_u32()
+	out[at + 1] = to.to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn record(mut out: [u32], mut at: u64, head: u32, w1: u32, w2: u32, w3: u32) {
+	out[at] = head
+	out[at + 1] = w1
+	out[at + 2] = w2
+	out[at + 3] = w3
+	at += 4
+}
+
+/// Words taken by a list of `count` items after its record.
+@overflow(wrap)
+pub fn rows(count: u64) -> u64 { ((count + 1) >> 1) << 2 }
+
+/// A byte position and the same position in UTF-16 units.
+priv struct Position { byte: u64 = 0, unit: u64 = 0 }
+
+/// Units that end between byte `i` and byte `i + 1`. The second unit of a surrogate pair ends with the second byte.
+@inline(always)
+@overflow(wrap)
+priv fn step(b: [u8], i: u64) -> u64 {
+	let lead: u64 = if (b[i] & 0xC0u8) != 0x80u8 { 1 } else { 0 }
+	if i > 0 && b[i - 1] >= 0xF0u8 { lead + 1 } else { lead }
+}
+
+@overflow(wrap)
+priv fn widen_at(b: [u8], mut p: Position, mut out: [u32], at: u64) {
+	let target: u64 = out[at].to_u64()
+	while p.byte < target { p.unit += step(b, p.byte); p.byte += 1 }
+	while p.byte > target { p.byte -= 1; p.unit -= step(b, p.byte) }
+	out[at] = p.unit.to_u32()
+}
+
+priv fn widen_records(b: [u8], mut p: Position, mut out: [u32], section: u64) {
+	let at: u64 = out[section].to_u64()
+	let end: u64 = out[section + 1].to_u64()
+	while at < end {
+		let kind: u32 = out[at] & 15
+		let source: u32 = out[at] & 240
+		let count: u64 = out[at + 1].to_u64()
+		at += 4
+		if kind == TEXT && source == INPUT {
+			widen_at(b, mut p, mut out, at - 2)
+			widen_at(b, mut p, mut out, at - 1)
+		}
+		if kind == ITEMS || kind == MORE {
+			if source == INPUT { for k: u64 in 0..count * 2 { widen_at(b, mut p, mut out, at + k) } }
+			at += rows(count)
+		}
+	}
+}
+
+priv fn widen_pairs(b: [u8], mut p: Position, mut out: [u32]) {
+	let at: u64 = out[SEARCH].to_u64()
+	let end: u64 = out[SEARCH + 1].to_u64()
+	while at < end {
+		for part: u64 in 0..2 {
+			if (out[at] >> part.to_u32()) & 1 == 0 {
+				widen_at(b, mut p, mut out, at + 1 + 2 * part)
+				widen_at(b, mut p, mut out, at + 2 + 2 * part)
+			}
+		}
+		at += 5
+	}
+}
+
+priv fn widen_errors(b: [u8], mut p: Position, mut out: [u32], first: u64, count: u64) {
+	for k: u64 in 0..count {
+		widen_at(b, mut p, mut out, first + 8 * k + 4)
+		widen_at(b, mut p, mut out, first + 8 * k + 5)
+	}
+}
+
+/// Turns the offsets into the input `b` from bytes to UTF-16 units. `is_request`: values and refusals, else pairs and lists.
+@inline(never)
+pub fn widen(b: [u8], mut out: [u32], is_request: bool) {
+	let p = Position {}
+	let flags: u32 = out[FLAGS]
+	for field: u64 in 0..5 {
+		if (flags >> field.to_u32()) & 1 == 0 {
+			widen_at(b, mut p, mut out, PROTOCOL + 2 * field)
+			widen_at(b, mut p, mut out, PROTOCOL + 2 * field + 1)
+		}
+	}
+	if is_request {
+		widen_records(b, mut p, mut out, STATIC)
+		widen_records(b, mut p, mut out, PARAMS)
+		widen_records(b, mut p, mut out, SEARCH)
+		if (flags & PARAMS_REFUSED) != 0 { widen_errors(b, mut p, mut out, PARAMS_REFUSAL, 1) }
+		if (flags & SEARCH_REFUSED) != 0 { widen_errors(b, mut p, mut out, SEARCH_REFUSAL, 1) }
+		return
+	}
+	widen_pairs(b, mut p, mut out)
+	let errors: u64 = out[ERRORS].to_u64()
+	let search: u64 = out[SEARCH_ERRORS].to_u64()
+	widen_errors(b, mut p, mut out, errors, out[ERRORS + 1].to_u64())
+	widen_errors(b, mut p, mut out, search, out[SEARCH_ERRORS + 1].to_u64())
+	let node: u64 = out[NODES].to_u64()
+	for k: u64 in 0..out[NODES + 1].to_u64() {
+		widen_at(b, mut p, mut out, node + 4 * k + 1)
+		widen_at(b, mut p, mut out, node + 4 * k + 2)
+	}
+}

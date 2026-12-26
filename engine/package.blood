@@ -1,0 +1,10 @@
+/// The url-ast engine: route templates and URLs.
+Package {
+	name: "urlast"
+	src: "."
+	entry: "urlast.abi.root"
+	deps: []
+	caps: []
+	test_caps: []
+	ffi: Ffi { symbols: ["ua_*"] }
+}

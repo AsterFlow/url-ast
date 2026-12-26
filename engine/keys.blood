@@ -1,0 +1,77 @@
+/// Repeated keys of a query: a hash table at the end of the answer, which the pairs never reach.
+///
+/// A slot is 2 words: 0 when it is free, else 1 + the start of the key; and its length. Bits tell a decoded key and a repeated one.
+namespace urlast.keys
+
+/// Turns of a key: the first time it comes, the second, any later one.
+const FIRST: u32 = 0
+const SECOND: u32 = 1
+const LATER: u32 = 2
+
+const DECODED: u32 = 0x80000000
+const REPEATED: u32 = 0x80000000
+
+@derive(Copy)
+pub struct Table { at: u64, mask: u64, secret: u64 }
+
+/// An empty table with room for `items` keys and at least one free slot.
+@overflow(wrap)
+pub fn table(mut out: [u32], items: u64) -> Table {
+	let slots: u64 = 4
+	while slots <= items { slots *= 2 }
+	let at: u64 = out.len - 2 * slots
+	for k: u64 in 0..slots { out[at + 2 * k] = 0 }
+	Table { at: at, mask: slots - 1, secret: (out[urlast.answer.SECRET].to_u64() * 0x9E37_79B9_7F4A_7C15) | 1 }
+}
+
+/// Up to 8 bytes of `source[from..to]` as a number.
+@inline(always)
+@overflow(wrap)
+priv fn chunk(source: [u8], from: u64, to: u64) -> u64 {
+	let count: u64 = std.num.min(to - from, 8)
+	if from + 8 <= source.len { return std.bytes.load_u64_le(source, from) & (0xFFFF_FFFF_FFFF_FFFF >> (64 - 8 * count)) }
+	let v: u64 = 0
+	for k: u64 in 0..count { v = v | (source[from + k].to_u64() << (8 * k)) }
+	v
+}
+
+/// Mixes with the secret, so that no URL can be made of keys that meet in one slot.
+@inline(always)
+@overflow(wrap)
+priv fn hash(source: [u8], from: u64, to: u64, secret: u64) -> u64 {
+	let h: u64 = secret ^ (to - from)
+	let i: u64 = from
+	while i < to {
+		h = (h ^ chunk(source, i, to)) * secret
+		h = h ^ (h >> 32)
+		i += 8
+	}
+	h
+}
+
+/// Counts the key `source[from..to]`. `is_decoded`: it is in the text answer and `other` is the input, else the reverse.
+@overflow(wrap)
+pub fn turn(source: [u8], from: u64, to: u64, other: [u8], is_decoded: bool, mut out: [u32], t: Table) -> u32 {
+	let length: u64 = to - from
+	let slot: u64 = hash(source, from, to, t.secret) & t.mask
+	let kind: u32 = if is_decoded { DECODED } else { 0 }
+	loop {
+		let at: u64 = t.at + 2 * slot
+		let head: u32 = out[at]
+		if head == 0 {
+			out[at] = (from + 1).to_u32() | kind
+			out[at + 1] = length.to_u32()
+			return FIRST
+		}
+		if (out[at + 1] & ~REPEATED).to_u64() == length {
+			let start: u64 = (head & ~DECODED).to_u64() - 1
+			let known = if (head & DECODED) == kind { source } else { other }
+			if urlast.text.same(known[start..start + length], source[from..to]) {
+				if (out[at + 1] & REPEATED) != 0 { return LATER }
+				out[at + 1] = out[at + 1] | REPEATED
+				return SECOND
+			}
+		}
+		slot = (slot + 1) & t.mask
+	}
+}

@@ -15,7 +15,7 @@ on:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Its lld version decides the bytes of the engine
     environment: npm-publish
     permissions:
       contents: read
@@ -58,23 +58,27 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Setup Rust toolchain (WASM)
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.93.1
-          targets: wasm32-unknown-unknown
-          components: rust-src
+      - name: Install Blood
+        env:
+          BLOOD_VERSION: 0.0.23
+          BLOOD_SHA256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+        run: |
+          ARCHIVE="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 -o "$ARCHIVE" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $ARCHIVE" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install WASM tooling
-        uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen-cli@0.2.117,wasm-opt
+      - name: Install clang and lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
 
       - name: Build Project
-        run: bun run build
+        run: |
+          bun run build
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum | tee "$RUNNER_TEMP/dist.sha256"
 
       - name: Type Check
         run: bun run type-check
@@ -82,18 +86,30 @@ jobs:
       - name: Run Tests
         run: bun run test
 
+      - name: Pack the tested files
+        id: pack
+        run: |
+          mkdir "$RUNNER_TEMP/pack"
+          npm pack --pack-destination "$RUNNER_TEMP/pack"
+          TARBALL="$(ls "$RUNNER_TEMP"/pack/*.tgz)"
+          tar -xzf "$TARBALL" -C "$RUNNER_TEMP/pack"
+          cd "$RUNNER_TEMP/pack/package"
+          sha256sum --check --strict --quiet "$RUNNER_TEMP/dist.sha256"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+
       - name: Publish Package (url-ast)
         env:
           DIST_TAG: ${{ steps.release.outputs.tag }}
           DRY_RUN: ${{ inputs.dry_run }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
         run: |
           VERSION="$(jq -r .version package.json)"
           if [ "$DRY_RUN" = "true" ]; then
-            npm publish --access public --tag "$DIST_TAG" --dry-run
+            npm publish "$TARBALL" --access public --tag "$DIST_TAG" --dry-run
             exit 0
           fi
           if npm view "url-ast@$VERSION" version >/dev/null 2>&1; then
             echo "url-ast@$VERSION is already published"
             exit 0
           fi
-          npm publish --access public --provenance --tag "$DIST_TAG"
+          npm publish "$TARBALL" --access public --provenance --tag "$DIST_TAG"

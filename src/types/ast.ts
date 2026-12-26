@@ -1,5 +1,5 @@
 import type { AllDelimiters, InternalExpression, OriginExpression, ContentTypes, ParameterDelimiters } from './node'
-import type { Node } from '../controllers/Node'
+import type { Node } from '../api'
 
 export type DisplayRow = {
   idx: string

@@ -1,0 +1,15 @@
+{
+	"name": "url-ast-docs",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "vitepress dev",
+		"build": "vitepress build",
+		"preview": "vitepress preview"
+	},
+	"devDependencies": {
+		"@shikijs/vitepress-twoslash": "2.5.0",
+		"typescript": "5.9",
+		"vitepress": "1.6.4"
+	}
+}

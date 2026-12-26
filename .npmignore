@@ -5,7 +5,6 @@
 /src
 /.vscode
 /benchmarks
-/examples
 /.github
 
 # Config files
@@ -17,14 +16,10 @@
 build.ts
 *.test.ts
 
-# Rust / WASM sources (only compiled dist/wasm ships)
-/wasm
+# Engine sources (only the compiled dist/wasm ships)
+/engine
 /bench
 /scripts
-Cargo.toml
-Cargo.lock
-rustfmt.toml
-BENCHMARK.md
 
 # Lock files
 bun.lockb
@@ -64,7 +59,5 @@ Thumbs.db
 .env.*
 /.handoff
 /.claude
-/target
-/pkg
 
 bun.lock

@@ -1,0 +1,238 @@
+/* One colour per parameter, on a warm black; orange for everything that can be clicked. */
+
+@font-face {
+	font-family: 'Archivo';
+	src: url('./fonts/archivo.woff2') format('woff2');
+	font-weight: 100 900;
+	font-stretch: 62% 125%;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: 'Geist';
+	src: url('./fonts/geist.woff2') format('woff2');
+	font-weight: 100 900;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: 'Geist Mono';
+	src: url('./fonts/geist-mono.woff2') format('woff2');
+	font-weight: 100 900;
+	font-display: swap;
+}
+
+:root {
+	--action: #ff6b2c;
+	--action-hover: #ff8650;
+	--action-text: #1a0a02;
+
+	--tint-0: #ff935f;
+	--tint-1: #ffd36e;
+	--tint-2: #86c5ff;
+	--tint-3: #ff9ec4;
+	--tint-4: #cbb9ff;
+	--tint-5: #efe6da;
+
+	--board-ground: #0d0c0b;
+	--board-text: #f7f2ec;
+	--board-soft: #aaa198;
+	--board-line: #3a342f;
+	--board-wrong: #ff6f7d;
+
+	--vp-font-family-base: 'Geist', system-ui, sans-serif;
+	--vp-font-family-mono: 'Geist Mono', ui-monospace, monospace;
+
+	--vp-c-bg: #fff;
+	--vp-c-bg-alt: #f6f4f1;
+	--vp-c-bg-elv: #fff;
+	--vp-c-bg-soft: #f6f4f1;
+	--vp-c-divider: #e3ded8;
+	--vp-c-gutter: #e3ded8;
+	--vp-c-border: #bdb5ac;
+	--vp-c-text-1: #171411;
+	--vp-c-text-2: #554e47;
+	--vp-c-text-3: #6b635b;
+	--vp-c-brand-1: #b83c06;
+	--vp-c-brand-2: #8f2d02;
+	--vp-c-brand-3: #b83c06;
+	--vp-c-brand-soft: rgb(255 107 44 / 0.13);
+	--vp-local-search-highlight-bg: #ffd36e;
+	--vp-local-search-highlight-text: #171411;
+}
+
+.dark {
+	--vp-c-bg: #0d0c0b;
+	--vp-c-bg-alt: #141210;
+	--vp-c-bg-elv: #1c1a18;
+	--vp-c-bg-soft: #1c1a18;
+	--vp-c-divider: #2c2825;
+	--vp-c-gutter: #2c2825;
+	--vp-c-border: #544c45;
+	--vp-c-text-1: #f3ede6;
+	--vp-c-text-2: #b8aea4;
+	--vp-c-text-3: #978d83;
+	--vp-c-brand-1: #ff935f;
+	--vp-c-brand-2: #ffb08a;
+	--vp-c-brand-3: #b83c06;
+}
+
+[data-tint='0'] { --tint: var(--tint-0); }
+[data-tint='1'] { --tint: var(--tint-1); }
+[data-tint='2'] { --tint: var(--tint-2); }
+[data-tint='3'] { --tint: var(--tint-3); }
+[data-tint='4'] { --tint: var(--tint-4); }
+[data-tint='5'] { --tint: var(--tint-5); }
+
+/* The top of the home page is dark in both themes, and the bar above it follows. */
+html:has(.VPHome) .VPNav {
+	--vp-nav-bg-color: #0d0c0b;
+	--vp-nav-screen-bg-color: #0d0c0b;
+	--vp-c-bg-elv: #1c1a18;
+	--vp-c-bg-soft: #1c1a18;
+	--vp-c-border: #544c45;
+	--vp-c-text-3: #978d83;
+	--vp-c-brand-1: #ff935f;
+	--vp-c-default-soft: #2c2825;
+	--vp-c-bg: #0d0c0b;
+	--vp-c-bg-alt: #1f1c19;
+	--vp-c-text-1: #f7f2ec;
+	--vp-c-text-2: #c9bfb4;
+	--vp-c-divider: #3a342f;
+	--vp-c-gutter: #3a342f;
+}
+
+html:has(.VPHome) :is(.VPNavBar, .VPNavBar .content-body) {
+	background: var(--vp-c-bg);
+}
+
+html:has(.VPHome) .VPNavBar :is(.title, .VPNavBarMenuLink, .button, .VPSocialLink) {
+	color: var(--vp-c-text-1);
+}
+
+::selection {
+	background: var(--action);
+	color: var(--action-text);
+}
+
+:focus-visible,
+a:focus-visible,
+button:focus-visible {
+	outline: 3px solid var(--vp-c-brand-1);
+	outline-offset: 2px;
+}
+
+code,
+pre,
+input {
+	font-variant-ligatures: none;
+}
+
+/* Four colours of the code theme are too pale on these backgrounds. */
+html .vp-code span[style*='#6A737D'] {
+	color: var(--vp-c-text-2);
+}
+
+html:not(.dark) .vp-code span[style*='#D73A49'] {
+	color: #b3243a;
+}
+
+html:not(.dark) .vp-code span[style*='#22863A'] {
+	color: #1d5c8f;
+}
+
+html:not(.dark) .vp-code span[style*='#E36209'] {
+	color: #a34400;
+}
+
+.VPNavBarTitle .title {
+	font-size: 1.25rem;
+	font-weight: 800;
+	letter-spacing: -0.02em;
+}
+
+.VPDocOutlineItem .outline-link {
+	padding: 5px 0;
+	line-height: 1.4;
+	white-space: normal;
+}
+
+.VPHome {
+	padding-bottom: 72px;
+}
+
+.vp-doc h1 {
+	font-size: 2.5rem;
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+	font-weight: 600;
+	letter-spacing: -0.03em;
+	text-wrap: balance;
+}
+
+.vp-doc h2 {
+	border-top: 0;
+	padding-top: 12px;
+}
+
+.vp-doc table {
+	font-variant-numeric: tabular-nums;
+}
+
+.VPDoc:not(.has-aside) .vp-doc > div > :is(p, ul, ol) {
+	max-width: 44rem;
+}
+
+@media (min-width: 960px) {
+	.VPHome .vp-doc.container {
+		max-width: 1280px;
+		padding-inline: 24px;
+	}
+
+	.VPHome .vp-doc > div > div {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 44rem);
+		column-gap: 56px;
+	}
+
+	.VPHome .vp-doc > div > div > * {
+		grid-column: 2;
+	}
+
+	.VPHome .vp-doc > div > div > h2 {
+		grid-column: 1;
+		padding-top: 0;
+	}
+
+	.VPHome .vp-doc > div > div > h2 + * {
+		margin-top: 48px;
+	}
+}
+
+@media (max-width: 639px) {
+	.vp-doc :is(th, td) {
+		padding: 8px 10px 6px;
+	}
+}
+
+.v-popper__popper:focus-visible {
+	outline: 0;
+}
+
+.twoslash .twoslash-hover {
+	border-color: var(--vp-c-border);
+}
+
+/* The drop is the official icon of Blood: site/public/favicon.svg in anomalyco/blood (MIT). */
+:is(.vp-doc a[href^='https://github.com/anomalyco/blood'], .vp-doc #install-blood)::before {
+	content: '';
+	display: inline-block;
+	width: 0.66em;
+	height: 0.92em;
+	margin-right: 0.3em;
+	background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='350 294 324 457'%3E%3Cpath fill='%23dc1f3a' d='M494.75 307.37a20 20 0 0 1 34.5 0L648.24 509.99a158 158 0 1 1-272.48 0Z'/%3E%3C/svg%3E") center / contain no-repeat;
+	vertical-align: -0.1em;
+}
