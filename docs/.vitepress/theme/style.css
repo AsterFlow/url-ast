@@ -26,6 +26,7 @@
 	--action: #ff6b2c;
 	--action-hover: #ff8650;
 	--action-text: #1a0a02;
+	--action-ink: var(--action);
 
 	--tint-0: #ff935f;
 	--tint-1: #ffd36e;
@@ -39,6 +40,16 @@
 	--board-soft: #aaa198;
 	--board-line: #3a342f;
 	--board-wrong: #ff6f7d;
+	--board-lead: #c9bfb4;
+	--board-faint: #978d83;
+	--board-edge: #6b6058;
+	--board-chip: #2c2825;
+	--board-field: #161311;
+	--board-mix: #14110f;
+	--board-sheet: rgb(24 21 18 / 0.66);
+	--board-rim: rgb(247 242 236 / 0.3);
+	--board-solid: #160b04;
+	--board-beam: #fff;
 
 	--vp-font-family-base: 'Geist', system-ui, sans-serif;
 	--vp-font-family-mono: 'Geist Mono', ui-monospace, monospace;
@@ -77,6 +88,34 @@
 	--vp-c-brand-3: #b83c06;
 }
 
+/* The boards of the home page and of the playground in the light theme. */
+html:not(.dark, .blood) {
+	--action-ink: #b83c06;
+
+	--tint-0: #b83c06;
+	--tint-1: #855600;
+	--tint-2: #1463a5;
+	--tint-3: #ad2467;
+	--tint-4: #6640bd;
+	--tint-5: #5c534a;
+
+	--board-ground: #f8f6f3;
+	--board-text: #171411;
+	--board-soft: #645c54;
+	--board-line: #ddd6ce;
+	--board-wrong: #b3243a;
+	--board-lead: #4d463f;
+	--board-faint: #6b635b;
+	--board-edge: #a69c92;
+	--board-chip: #e6e0d9;
+	--board-field: #fff;
+	--board-mix: #fff;
+	--board-sheet: rgb(255 255 255 / 0.72);
+	--board-rim: rgb(23 20 17 / 0.24);
+	--board-solid: #fff;
+	--board-beam: #ff6b2c;
+}
+
 [data-tint='0'] { --tint: var(--tint-0); }
 [data-tint='1'] { --tint: var(--tint-1); }
 [data-tint='2'] { --tint: var(--tint-2); }
@@ -84,8 +123,8 @@
 [data-tint='4'] { --tint: var(--tint-4); }
 [data-tint='5'] { --tint: var(--tint-5); }
 
-/* The top of the home page is dark in both themes, and the bar above it follows. */
-html:has(.VPHome) .VPNav {
+/* In the dark theme, the bar follows the top of the home page. */
+html:where(.dark):has(.VPHome) .VPNav {
 	--vp-nav-bg-color: #0d0c0b;
 	--vp-nav-screen-bg-color: #0d0c0b;
 	--vp-c-bg-elv: #1c1a18;
@@ -103,7 +142,7 @@ html:has(.VPHome) .VPNav {
 }
 
 html:has(.VPHome) :is(.VPNavBar, .VPNavBar .content-body) {
-	background: var(--vp-c-bg);
+	background: var(--board-ground);
 }
 
 html:has(.VPHome) .VPNavBar :is(.title, .VPNavBarMenuLink, .button, .VPSocialLink) {

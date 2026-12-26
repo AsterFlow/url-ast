@@ -77,7 +77,7 @@ h2 {
 }
 
 b {
-	color: var(--action);
+	color: var(--action-ink);
 }
 
 button {

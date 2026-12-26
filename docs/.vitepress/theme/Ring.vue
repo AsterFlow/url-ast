@@ -8,6 +8,8 @@ const SLOTS = 190
 const REACH = 1.56
 /** In the Blood style the text takes the shape of a red blood cell, in these colours. */
 const RED: Record<string, string> = { '#ff935f': '#ff4059', '#ffd36e': '#ffd8cc', '#86c5ff': '#f0283f', '#ff9ec4': '#ff7d8e', '#cbb9ff': '#ff5a5a', '#978d83': '#b0353f' }
+/** The same colours for the light theme, dark enough to read on its ground. */
+const DAY: Record<string, string> = { '#ff935f': '#b83c06', '#ffd36e': '#855600', '#86c5ff': '#1463a5', '#ff9ec4': '#ad2467', '#cbb9ff': '#6640bd', '#978d83': '#6b635b' }
 const canvas = ref<HTMLCanvasElement>()
 let stop = () => {}
 
@@ -25,7 +27,9 @@ onMounted(() => {
 
 	function paint(width: number, height: number, time: number) {
 		const narrow = width < 960
-		const blood = document.documentElement.classList.contains('blood')
+		const { classList } = document.documentElement
+		const blood = classList.contains('blood')
+		const shades = blood ? RED : classList.contains('dark') ? undefined : DAY
 		// Beside the text, the ring has the room from the end of the column to the edge.
 		const left = narrow ? 0 : Math.max(24, (width - 1232) / 2) + 560
 		const size = Math.min((width - left) / 2, height / 2) / REACH
@@ -75,7 +79,7 @@ onMounted(() => {
 			const scale = 1 + z / (size * 4.2)
 			const at = place(x, y, z)
 			ink.globalAlpha = Math.min(1, light) * shown
-			ink.fillStyle = blood ? RED[color]! : color
+			ink.fillStyle = shades?.[color] ?? color
 			ink.font = `600 ${(size / (blood ? 20 : 23) * scale * small).toFixed(1)}px 'Geist Mono', monospace`
 			ink.fillText(letter, ...at)
 		}

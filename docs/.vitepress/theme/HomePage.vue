@@ -91,7 +91,7 @@ h1 span {
 	margin-top: clamp(14px, 2.5vh, 22px);
 	font-size: 1.125rem;
 	line-height: 1.6;
-	color: #c9bfb4;
+	color: var(--board-lead);
 	text-wrap: pretty;
 }
 
@@ -110,7 +110,7 @@ nav button {
 	gap: 10px;
 	min-height: 46px;
 	padding: 0 20px;
-	border: 1px solid #6b6058;
+	border: 1px solid var(--board-edge);
 	border-radius: 999px;
 	background: var(--board-ground);
 	font-weight: 600;
