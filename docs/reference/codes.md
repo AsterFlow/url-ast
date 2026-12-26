@@ -282,6 +282,16 @@ The template was passed as text. This comes from the old `Analyze` class. Use `n
 TypeError: url-ast: the template must be an Analyze, …
 ```
 
+### The input is too long {#input-length}
+
+A template or a URL has at most 4,194,304 characters. A longer one is refused before it is read:
+
+```text
+RangeError: url-ast: the input has 5000000 characters, and the limit is 4194304
+```
+
+Limit the length in your server too. Real URLs rarely have more than a few thousand characters.
+
 ### Incomplete bytes in fromBuffer() {#buffer-end}
 
 The bytes given to `fromBuffer()` are incomplete. Pass all the bytes that `getBuffer()` returned.

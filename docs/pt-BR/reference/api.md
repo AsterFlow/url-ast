@@ -396,7 +396,7 @@ console.log(visitorKeys.Parameter) // [ "typeAnnotation", "default" ]
 
 ### Imprimir a árvore {#ast-tojson}
 
-`toJSON()` retorna `root`, e por isso `JSON.stringify()` escreve a árvore inteira. `toString()` retorna uma tabela colorida para um terminal.
+`toJSON()` retorna `root`, e por isso `JSON.stringify()` escreve a árvore inteira. `toString()` retorna uma tabela colorida para um terminal, com os primeiros 80 caracteres de cada texto.
 
 ```ts
 import { Template } from 'url-ast'

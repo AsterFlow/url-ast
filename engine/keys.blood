@@ -53,7 +53,8 @@ priv fn hash(source: [u8], from: u64, to: u64, secret: u64) -> u64 {
 @overflow(wrap)
 pub fn turn(source: [u8], from: u64, to: u64, other: [u8], is_decoded: bool, mut out: [u32], t: Table) -> u32 {
 	let length: u64 = to - from
-	let slot: u64 = hash(source, from, to, t.secret) & t.mask
+	let first: u64 = hash(source, from, to, t.secret) & t.mask
+	let slot: u64 = first
 	let kind: u32 = if is_decoded { DECODED } else { 0 }
 	loop {
 		let at: u64 = t.at + 2 * slot
@@ -73,5 +74,7 @@ pub fn turn(source: [u8], from: u64, to: u64, other: [u8], is_decoded: bool, mut
 			}
 		}
 		slot = (slot + 1) & t.mask
+		// A full table means that something wrote over it. Stopping is better than a search without end.
+		assert slot != first
 	}
 }

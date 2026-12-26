@@ -282,6 +282,16 @@ O template foi passado como texto. Vem da classe antiga `Analyze`. Use `new Temp
 TypeError: url-ast: the template must be an Analyze, …
 ```
 
+### A entrada é longa demais {#input-length}
+
+Um template ou uma URL tem no máximo 4.194.304 caracteres. Um texto maior é recusado antes da leitura:
+
+```text
+RangeError: url-ast: the input has 5000000 characters, and the limit is 4194304
+```
+
+Limite o tamanho no seu servidor também. URLs reais raramente passam de alguns milhares de caracteres.
+
 ### Bytes incompletos em fromBuffer() {#buffer-end}
 
 Os bytes passados a `fromBuffer()` estão incompletos. Passe todos os bytes que `getBuffer()` retornou.

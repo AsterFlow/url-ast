@@ -57,6 +57,8 @@ export interface TemplateFacts {
   isDynamic: boolean
   fields: (string | undefined)[]
   names: string[]
+  /** A parameter is called `__proto__`. */
+  hasPrototypeName: boolean
   params: string[]
   pairs: Pairs
   searchErrors: ErrorFields[]

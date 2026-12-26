@@ -337,6 +337,7 @@ São pulados e ficam só no campo `input`.
 | URL | Chamada | Resultado |
 | --- | --- | --- |
 | `https://user:pw@shop.example.com:8443/orders` | `getHostname()` | `"shop.example.com"` |
+| `http://a.com\@b.com/` | `getHostname()` | `"a.com"`, para onde o navegador também vai |
 
 ### Caminho {#url-path}
 
@@ -367,4 +368,5 @@ O primeiro sinal de igual termina a chave. Uma chave repetida tem uma lista de v
 | Limite | Valor | Acima dele |
 | --- | --- | --- |
 | caracteres em um template ou URL | 65.535 | os valores continuam sendo lidos, mas [`E_INPUT_TOO_LONG`](/pt-BR/reference/codes#e_input_too_long) é registrado e a [árvore sintática](/pt-BR/reference/api#ast) fica vazia |
+| caracteres em um template ou URL | 4.194.304 | [`RangeError`](/pt-BR/reference/codes#input-length) |
 | erros de um template | 64 | os outros ficam de fora |

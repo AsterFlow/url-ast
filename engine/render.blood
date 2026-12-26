@@ -29,9 +29,17 @@ priv fn ascii(mut out: [u16], mut p: Pen, s: [u8]) {
 	for i: u64 in 0..s.len { put(mut out, mut p, s[i].to_u16()) }
 }
 
+/// A unit that is safe in a terminal or a log. A URL could clear the screen with a control character, start a false line
+/// with a line break, or reverse the text around it.
+priv fn shown(unit: u16) -> u16 {
+	let is_control: bool = unit < SPACE || (unit >= 127 && unit < 160)
+	let is_break: bool = unit >= 0x2028 && unit <= 0x202E
+	if is_control || is_break || (unit >= 0x2066 && unit <= 0x2069) { 0xFFFD } else { unit }
+}
+
 @inline(never)
 priv fn units(mut out: [u16], mut p: Pen, s: [u16]) {
-	for i: u64 in 0..s.len { put(mut out, mut p, s[i]) }
+	for i: u64 in 0..s.len { put(mut out, mut p, shown(s[i])) }
 }
 
 @inline(never)
@@ -123,26 +131,6 @@ priv fn type_name(value_type: u32) -> [u8] {
 	}
 }
 
-/// Units of `s` that a terminal shows: all but the sequences `ESC [ digits and ; m`.
-@inline(never)
-priv fn visible(s: [u16]) -> u64 {
-	let n: u64 = 0
-	let i: u64 = 0
-	while i < s.len {
-		if s[i] == ESCAPE && i + 1 < s.len && s[i + 1] == 91 {
-			let k: u64 = i + 2
-			while k < s.len && ((s[k] >= 48 && s[k] <= 57) || s[k] == 59) { k += 1 }
-			if k < s.len && s[k] == 109 {
-				i = k + 1
-				continue
-			}
-		}
-		n += 1
-		i += 1
-	}
-	n
-}
-
 /// Depth of node `i`, for a caller that asks for every node in order. `stack` holds the children still to come of each open node.
 @inline(never)
 priv fn descend(nodes: [u32], i: u64, mut stack: [u32], mut open: u64) -> u64 {
@@ -171,13 +159,23 @@ priv fn row(nodes: [u32], i: u64, depth: u64) -> Row {
 	Row { depth: depth, id: i.to_u32() + 1, category: category, value_type: (head >> 8) & 255, optional: optional, start: nodes[at + 1], end: nodes[at + 2] }
 }
 
-priv fn content(input: [u16], r: Row) -> [u16] { input[r.start.to_u64()..r.end.to_u64()] }
+/// Longest text of a node in the table. Each row is as wide as the longest one, so without a limit a long URL takes
+/// memory with the square of its length.
+const LONGEST: u64 = 80
+
+priv fn is_cut(r: Row) -> bool { (r.end - r.start).to_u64() > LONGEST }
+
+/// The start of the text of a node.
+priv fn content(input: [u16], r: Row) -> [u16] {
+	let from: u64 = r.start.to_u64()
+	input[from..std.num.min(r.end.to_u64(), from + LONGEST)]
+}
 
 @inline(never)
 priv fn cell_width(input: [u16], r: Row, column: u64) -> u64 {
 	match column {
 		0 => digits(r.id),
-		1 => visible(content(input, r)) + if r.depth > 0 { 2 * r.depth + 1 } else { 0 },
+		1 => content(input, r).len + (if is_cut(r) { 1 } else { 0 }) + if r.depth > 0 { 2 * r.depth + 1 } else { 0 },
 		2 => category_name(r.category).len,
 		3 => type_name(r.value_type).len,
 		4 => if r.optional { 3 } else { 1 },
@@ -195,6 +193,7 @@ priv fn symbol(input: [u16], r: Row, mut out: [u16], mut p: Pen) {
 		put(mut out, mut p, SPACE)
 	}
 	units(mut out, mut p, content(input, r))
+	if is_cut(r) { put(mut out, mut p, 0x2026) }
 	paint(mut out, mut p, RESET)
 }
 
@@ -228,7 +227,7 @@ priv fn colored(nodes: [u32], input: [u16], mut out: [u16], mut p: Pen) {
 		while NODE * root < nodes.len && nodes[NODE * root + 2].to_u64() <= i { root = after(nodes, root) }
 		let is_inside: bool = NODE * root < nodes.len && nodes[NODE * root + 1].to_u64() <= i
 		paint(mut out, mut p, if is_inside { color_of(nodes[NODE * root] & 255) } else { WHITE })
-		put(mut out, mut p, input[i])
+		put(mut out, mut p, shown(input[i]))
 		paint(mut out, mut p, RESET)
 	}
 }
@@ -298,8 +297,11 @@ pub fn errors(records: [u32], texts: [u16], input: [u16], is_colored: bool, mut 
 			put(mut out, mut p, NEWLINE)
 			units(mut out, mut p, input)
 			put(mut out, mut p, NEWLINE)
-			repeat(mut out, mut p, SPACE, start.to_u64())
-			repeat(mut out, mut p, 94, if stop > start { (stop - start).to_u64() } else { 1 })
+			// The caller can change the fields of an error, so the mark never goes further than one unit after the input.
+			let first: u64 = std.num.min(start.to_u64(), input.len)
+			let last: u64 = std.num.min(stop.to_u64(), input.len + 1)
+			repeat(mut out, mut p, SPACE, first)
+			repeat(mut out, mut p, 94, if last > first { last - first } else { 1 })
 			paint(mut out, mut p, RESET)
 		}
 		from = end

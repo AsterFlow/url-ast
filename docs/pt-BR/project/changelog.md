@@ -6,6 +6,17 @@ description: "O que mudou em cada versão?"
 
 As versões seguem o [Versionamento Semântico](https://semver.org/lang/pt-BR/). As datas são as das publicações no npm, em UTC.
 
+## 6.0.1 (2026-12-26)
+
+Correções de um teste de segurança da biblioteca. Não foi encontrado nenhum caso em que uma URL leia ou escreva memória fora do lugar.
+
+- `getHostname()` encerra o host em uma barra invertida, como os navegadores. Para `http://good.com\@evil.com/` ele dava `evil.com`, mas um navegador vai para `good.com`.
+- `ast.toString()` corta cada texto da tabela em 80 caracteres. Uma URL de 16 KB gerava uma tabela de 257 milhões de caracteres e parava o processo por cerca de 8 segundos.
+- `error.toString(url)`, `formatErrors()` e `ast.toString()` trocam os caracteres de controle da URL. Eles podiam limpar um terminal ou escrever uma linha falsa em um log.
+- As mensagens de erro também escapam os caracteres que invertem a direção do texto.
+- Um template ou uma URL com mais de 4.194.304 caracteres lança um `RangeError` antes da leitura. Vários textos seguidos de dezenas de megabytes podiam usar toda a memória do processo.
+- Um parâmetro chamado `__proto__` é devolvido como os outros. Ele se perdia, e uma lista com esse nome trocava o protótipo do resultado.
+
 ## 6.0.0 (2026-12-26)
 
 A árvore sintática é nova, a antiga foi removida e alguns resultados mudaram. O motor, o programa em WebAssembly que lê o texto, foi reescrito de Rust para [Blood](https://github.com/anomalyco/blood).

@@ -63,7 +63,7 @@ priv fn escape(mut text: [u8], mut c: urlast.text.Cursor, high: u8, low: u8) {
 	urlast.text.put(mut text, mut c, HEX[(low & 15).to_u64()])
 }
 
-/// Adds `s` to a message. Control characters and line separators are written as `\uXXXX`.
+/// Adds `s` to a message. Control characters, line separators and marks that reverse the text are written as `\uXXXX`.
 pub fn say(mut text: [u8], mut c: urlast.text.Cursor, s: [u8]) {
 	let i: u64 = 0
 	while i < s.len {
@@ -71,10 +71,15 @@ pub fn say(mut text: [u8], mut c: urlast.text.Cursor, s: [u8]) {
 		i += 1
 		if byte < 32 || byte == 127 { escape(mut text, mut c, 0, byte); continue }
 		if byte == 0xC2u8 && i < s.len && s[i] < 0xA0u8 { escape(mut text, mut c, 0, s[i]); i += 1; continue }
-		if byte == 0xE2u8 && i + 1 < s.len && s[i] == 0x80u8 && (s[i + 1] == 0xA8u8 || s[i + 1] == 0xA9u8) {
-			escape(mut text, mut c, 0x20, s[i + 1] - 0x80u8)
-			i += 2
-			continue
+		if byte == 0xE2u8 && i + 1 < s.len {
+			let last: u8 = s[i + 1]
+			let is_break: bool = s[i] == 0x80u8 && last >= 0xA8u8 && last <= 0xAEu8
+			let is_isolate: bool = s[i] == 0x81u8 && last >= 0xA6u8 && last <= 0xA9u8
+			if is_break || is_isolate {
+				escape(mut text, mut c, 0x20, if is_break { last - 0x80u8 } else { last - 0x40u8 })
+				i += 2
+				continue
+			}
 		}
 		urlast.text.put(mut text, mut c, byte)
 	}

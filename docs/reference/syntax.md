@@ -337,6 +337,7 @@ They are skipped and remain only in the `input` field.
 | URL | Call | Result |
 | --- | --- | --- |
 | `https://user:pw@shop.example.com:8443/orders` | `getHostname()` | `"shop.example.com"` |
+| `http://a.com\@b.com/` | `getHostname()` | `"a.com"`, where a browser goes too |
 
 ### Path {#url-path}
 
@@ -367,4 +368,5 @@ The first equals sign ends the key. A repeated key has a list of values, and a p
 | Limit | Value | Above it |
 | --- | --- | --- |
 | characters in a template or URL | 65,535 | values are still read, but [`E_INPUT_TOO_LONG`](/reference/codes#e_input_too_long) is listed and the [syntax tree](/reference/api#ast) is empty |
+| characters in a template or URL | 4,194,304 | [`RangeError`](/reference/codes#input-length) |
 | errors of one template | 64 | the others are left out |

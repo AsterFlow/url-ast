@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org). The dates are those of the npm releases, in UTC.
 
+## 6.0.1 (2026-12-26)
+
+Corrections of a security test of the library. No case was found in which a URL reads or writes memory outside its place.
+
+- `getHostname()` ends the host at a backslash, like browsers. For `http://good.com\@evil.com/` it gave `evil.com`, but a browser goes to `good.com`.
+- `ast.toString()` cuts each text of the table at 80 characters. A URL of 16 KB used to give a table of 257 million characters and stop the process for about 8 seconds.
+- `error.toString(url)`, `formatErrors()` and `ast.toString()` replace the control characters of the URL. They could clear a terminal or write a false line in a log.
+- The messages of errors also escape the characters that reverse the direction of the text.
+- A template or a URL of more than 4,194,304 characters throws a `RangeError` before it is read. A series of texts of tens of megabytes could use all the memory of the process.
+- A parameter called `__proto__` is returned like the others. It used to be lost, and a list with that name replaced the prototype of the result.
+
 ## 6.0.0 (2026-12-26)
 
 The syntax tree is new, the old one was removed, and some results changed. The engine, the WebAssembly program that reads the text, was rewritten from Rust to [Blood](https://github.com/anomalyco/blood).

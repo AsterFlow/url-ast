@@ -1,6 +1,6 @@
 import {
   collect,
-  decode,
+  decode, emptyRecord,
   Field,
   guard,
   read,
@@ -152,6 +152,12 @@ export class AST<const Path extends string = string, const Mode extends ParseMod
   }
 }
 
+/**
+ * Characters of the longest input. The runtime does not count the memory of the engine as its own, so without a limit
+ * a few enormous texts in a row end the process before they are freed.
+ */
+const LONGEST_INPUT = 4_194_304
+
 function view(buffer: Uint8Array): Uint8Array {
   return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
 }
@@ -160,9 +166,13 @@ function view(buffer: Uint8Array): Uint8Array {
  * Checks an argument that plain JavaScript may get wrong: a `URL`, a number or `undefined`.
  *
  * @throws {TypeError} When `input` is not a string.
+ * @throws {RangeError} When `input` is longer than {@link LONGEST_INPUT}.
  */
 function assertInput(input: unknown): asserts input is string {
-  if (typeof input === 'string') return
+  if (typeof input === 'string') {
+    if (input.length <= LONGEST_INPUT) return
+    throw new RangeError(`url-ast: the input has ${input.length} characters, and the limit is ${LONGEST_INPUT}`)
+  }
   const hint = input instanceof URL ? '; use url.href' : ''
   throw new TypeError(`url-ast: the input must be a string, not ${describe(input)}${hint}`)
 }
@@ -282,8 +292,9 @@ const AnalyzeImpl = class Analyze {
     if (!this.base) return this.field(Field.Fragment, Want.Fragment)
     const template = compile(this.base)
     const answer = request(template, this.input, Want.Fragment, this[STATE])
-    const output: Record<string, string> = {}
-    if (answer.hasFragment()) output[template.facts.fields[Field.Fragment]!] = answer.field(Field.Fragment)!
+    const name = template.facts.fields[Field.Fragment]!
+    const output = (name === '__proto__' ? emptyRecord() : {}) as Record<string, string>
+    if (answer.hasFragment()) output[name] = answer.field(Field.Fragment)!
     return output
   }
 

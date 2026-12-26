@@ -396,7 +396,7 @@ console.log(visitorKeys.Parameter) // [ "typeAnnotation", "default" ]
 
 ### Print the tree {#ast-tojson}
 
-`toJSON()` returns `root`, so `JSON.stringify()` writes the whole tree. `toString()` returns a coloured table for a terminal.
+`toJSON()` returns `root`, so `JSON.stringify()` writes the whole tree. `toString()` returns a coloured table for a terminal, with the first 80 characters of each text.
 
 ```ts
 import { Template } from 'url-ast'

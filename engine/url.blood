@@ -20,7 +20,8 @@ priv fn origin(b: [u8], n: u64, mut out: [u32]) -> u64 {
 	}
 	let host: u64 = start
 	let end: u64 = start
-	while end < n && b[end] != '/' && b[end] != '?' && b[end] != '#' {
+	// A browser reads `\` as `/`. In `http://a.com\@b.com` it goes to `a.com`, so that is the host here too.
+	while end < n && b[end] != '/' && b[end] != '\\' && b[end] != '?' && b[end] != '#' {
 		if b[end] == '@' { host = end + 1 }
 		end += 1
 	}

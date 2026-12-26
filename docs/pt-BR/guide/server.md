@@ -55,6 +55,10 @@ O próprio roteador responde aos caminhos que não conhece:
 
 Limite o tamanho das URLs que o seu servidor aceita. Uma URL muito longa aumenta a memória usada pelo processo.
 
+`getHostname()` não diz se um endereço é seguro. Antes de o seu servidor abrir uma URL que veio de fora, ou redirecionar para ela, compare `new URL(url).hostname` com uma lista de hosts que você aceita.
+
+Um valor decodificado pode ter `/`, `..` ou o caractere zero: `/files/..%2Fkey` dá `"../key"`. Confira antes de usar como nome de arquivo.
+
 ## Deixe o roteador escolher a rota {#let-the-router-choose-the-route}
 
 Use o padrão do roteador para a escolha e o template para os valores.

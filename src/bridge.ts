@@ -117,9 +117,9 @@ export class Answer {
   }
 
   /** Values of a request, under the names that the template declares. */
-  values(section: number, { names, text }: TemplateFacts): Record<string, Value> {
+  values(section: number, { names, text, hasPrototypeName }: TemplateFacts): Record<string, Value> {
     const { words, input } = this
-    const values: Record<string, Value> = {}
+    const values: Record<string, Value> = hasPrototypeName ? emptyRecord() : {}
     const end = words[section + 1]!
     for (let at = words[section]!; at < end; at += 4) {
       const head = words[at]!
@@ -213,11 +213,13 @@ class Engine {
       const wordBound = header[Section.Bounds]!
       const textBound = header[Section.Bounds + 1]!
       const names = header[Section.Names]!
+      const declared = answer.names(names, names + 2 * header[Section.Names + 1]!).map(intern)
       const facts: TemplateFacts = {
         errors: answer.errors(Section.Errors),
         isDynamic: answer.isDynamic(),
         fields: Object.values(Field).map((field) => answer.field(field)),
-        names: answer.names(names, names + 2 * header[Section.Names + 1]!).map(intern),
+        names: declared,
+        hasPrototypeName: declared.some((name) => name === '__proto__'),
         params: answer.names(header[Section.Params]!, header[Section.Params + 1]!),
         pairs: answer.keptPairs(),
         searchErrors: answer.errors(Section.SearchErrors),
@@ -620,6 +622,11 @@ export function collect({ words, from, to, input, text }: Pairs): Map<string, st
     else (params.get(name) as string[]).push(value)
   }
   return params
+}
+
+/** An object where `__proto__` is a common key: writing it to `{}` would replace the prototype instead. */
+export function emptyRecord(): Record<string, Value> {
+  return Object.create(null) as Record<string, Value>
 }
 
 /** Decodes the text of a buffer. */

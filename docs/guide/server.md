@@ -55,6 +55,10 @@ The router answers the paths that it does not know:
 
 Limit the length of the URLs that your server accepts. A very long URL increases the memory that the process uses.
 
+`getHostname()` does not say if an address is safe. Before your server opens a URL that came from outside, or redirects to it, compare `new URL(url).hostname` with a list of hosts that you accept.
+
+A decoded value can hold `/`, `..` or the character zero: `/files/..%2Fkey` gives `"../key"`. Check it before you use it as the name of a file.
+
 ## Let the router choose the route
 
 Keep the router pattern for the choice and the template for the values.

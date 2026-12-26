@@ -57,6 +57,12 @@ function open(text: string): string {
 		.replaceAll('\u2000', '(').replaceAll('\u2001', ')')
 }
 
+/** Version 5 repeated the control characters of the input below an error, where a terminal obeyed them. */
+function shown(text: string): string {
+	// eslint-disable-next-line no-control-regex
+	return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, '\uFFFD')
+}
+
 /** A message shows a control character as an escape. */
 function openMessage(text: string): string {
 	return open(text.replace(/[\uE000-\uE01F\uE07F-\uE09F]/g, (character) => '\\u' + (character.charCodeAt(0) - 0xE000).toString(16).padStart(4, '0')))
@@ -118,7 +124,8 @@ function encode(value: unknown): string {
 		if (value instanceof Error) return `${value.name} ${encode(value.message)}`
 	}
 	let output = '{'
-	for (const key of Object.keys(value)) output += quote(key) + ':' + encode((value as Record<string, unknown>)[key]) + ','
+	// Version 5 lost a parameter called `__proto__`; `security.test.ts` tests it.
+	for (const key of Object.keys(value).filter((key) => key !== '__proto__')) output += quote(key) + ':' + encode((value as Record<string, unknown>)[key]) + ','
 	return output + '}'
 }
 
@@ -480,6 +487,8 @@ class Comparison {
 
 	/** `isFull` adds a request saved as bytes and loaded. */
 	constructor(readonly template: string, readonly url: string, private readonly isFull = true) {
+		// 5.0.0 kept a backslash in the host. `security.test.ts` tests it.
+		this.url = url = url.replace(/^(?:[\w+.-]+:\/\/)?[^/?#*][^/?#]*/, (origin) => origin.replaceAll('\\', '|'))
 		// Without its `~`, the text would be part of the authority in 5.0.0. Another test reads it without the slash.
 		const bare = droppedTildes(template).find((index) => template[index - 1] !== '/' || template.slice(0, index).endsWith('://'))
 		if (bare !== undefined) this.template = template = `${template.slice(0, bare)}/${template.slice(bare)}`
@@ -544,7 +553,7 @@ class Comparison {
 				problem: left.length > 0 ? `no error in ${encode(left.map(({ start, end }) => text.slice(start, end)))}` : '' })
 		}
 		const copies = actual.map((error) => new previous.ErrorLog(error.code, error.message, error.start, error.end, error.param))
-		const format = (errors: Log[], source: current.Analyze) => attempt(() => [source.formatErrors(), source.hasErrors(), errors.map((error) => [String(error), JSON.stringify(error)])])
+		const format = (errors: Log[], source: current.Analyze) => attempt(() => [source.formatErrors().replaceAll(text, shown(text)), source.hasErrors(), errors.map((error) => [String(error), JSON.stringify(error)])])
 		const formatted = format(copies, new published.Analyze(text, { ast: Object.assign(new published.AST('', { nodes: [] }), { errors: copies }) }) as unknown as current.Analyze)
 		this.add({ read: `${mode}.formatErrors`, defects: [], before: formatted, expected: formatted, actual: format(actual, analyzer) })
 	}
