@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org). The dates are those of the npm releases, in UTC.
 
-## 6.0.0 (not released yet)
+## 6.0.0 (2026-12-26)
 
 The syntax tree is new, the old one was removed, and some results changed. The engine, the WebAssembly program that reads the text, was rewritten from Rust to [Blood](https://github.com/anomalyco/blood).
 
@@ -33,6 +33,10 @@ All but the last affect only code that uses the syntax tree. [Replace the syntax
 - `ast.getBuffer()`, `AST.fromBuffer()` and the options `nodes`, `isDynamic` and `ast`, which received a ready tree, were removed.
 - `AST<string>` is the type of the tree of a template. For a template or a URL, write `AST<string, ParseMode>`.
 - `getBuffer()` of a template saves only its text and mode, so the bytes are different. Bytes saved by 5.0.0 still load, and a loaded template now lists its mistakes in `errors`.
+
+### Changed
+
+- The package no longer has source maps, a third of its size.
 
 ### Added
 

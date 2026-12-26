@@ -10,7 +10,7 @@ const { frontmatter, lang } = useData()
 <template>
 	<DefaultTheme.Layout>
 		<template #nav-bar-content-after>
-			<Drop class="drain" hidden v-bind="lang === 'pt-BR' ? { on: 'Ligar o modo Blood', off: 'Desligar o modo Blood' } : { on: 'Turn on the Blood style', off: 'Turn off the Blood style' }" />
+			<Drop class="drain" :class="{ calm: !frontmatter.home }" hidden v-bind="lang === 'pt-BR' ? { on: 'Ligar o modo Blood', off: 'Desligar o modo Blood' } : { on: 'Turn on the Blood style', off: 'Turn off the Blood style' }" />
 		</template>
 		<template #home-hero-before>
 			<HomePage v-if="frontmatter.home" v-bind="frontmatter.home" :locale="lang" />

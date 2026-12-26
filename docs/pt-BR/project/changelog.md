@@ -6,7 +6,7 @@ description: "O que mudou em cada versão?"
 
 As versões seguem o [Versionamento Semântico](https://semver.org/lang/pt-BR/). As datas são as das publicações no npm, em UTC.
 
-## 6.0.0 (ainda não publicada)
+## 6.0.0 (2026-12-26)
 
 A árvore sintática é nova, a antiga foi removida e alguns resultados mudaram. O motor, o programa em WebAssembly que lê o texto, foi reescrito de Rust para [Blood](https://github.com/anomalyco/blood).
 
@@ -37,6 +37,10 @@ Todas, menos a última, só afetam o código que usa a árvore sintática. A se�
 - `ast.getBuffer()`, `AST.fromBuffer()` e as opções `nodes`, `isDynamic` e `ast`, que recebiam uma árvore pronta, foram removidos.
 - `AST<string>` é o tipo da árvore de um template. Para um template ou uma URL, escreva `AST<string, ParseMode>`.
 - `getBuffer()` de um template salva só o texto e o modo, então os bytes são diferentes. Os bytes salvos pela 5.0.0 ainda carregam, e um template carregado agora lista os seus erros em `errors`.
+
+### Outras mudanças
+
+- O pacote não traz mais os source maps, que eram um terço do tamanho.
 
 ### Novidades
 

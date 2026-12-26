@@ -1,6 +1,6 @@
 {
   "name": "url-ast",
-  "version": "6.0.0-beta.0",
+  "version": "6.0.0",
   "description": "Typed URL and route template parser: AST, parameter extraction with type casting and TypeScript inference, on a WebAssembly engine written in Blood",
   "main": "dist/cjs/index.js",
   "module": "dist/mjs/index.js",

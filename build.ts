@@ -81,7 +81,6 @@ async function generateTypes(sourceFilePath: string, outputDirectory: string): P
     format: 'esm',
     target: 'browser',
     minify: true,
-    sourcemap: 'linked',
   })
 
   await writePackageJson('dist/cjs', 'commonjs')

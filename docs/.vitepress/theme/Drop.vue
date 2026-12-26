@@ -79,8 +79,8 @@ span {
 	100% { opacity: 0; transform: translateY(330%) scale(0.3, 0.42); }
 }
 
-/* Once it is pressed, it has nothing left to ask for. */
-[aria-pressed='true'] :is(.heart, .fall) {
+/* Once it is pressed, it has nothing left to ask for. Outside the home page, it does not distract from the text. */
+:is([aria-pressed='true'], .calm) :is(.heart, .fall) {
 	animation: none;
 }
 

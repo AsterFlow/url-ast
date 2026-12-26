@@ -26,8 +26,6 @@ pnpm add url-ast
 
 The package runs on Node 20 or later, Bun and Deno, with `import` or `require`. It includes its TypeScript types and has no dependencies. A browser needs [one more step](/guide/browser).
 
-These pages describe version 6, which is not on npm yet. Until it is, the command above installs 5.0.0, which has no `Template`. [What changed](/project/upgrade) compares the two.
-
 ## Read a URL
 
 Create a template and read a URL with it:

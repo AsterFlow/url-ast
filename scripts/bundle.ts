@@ -17,7 +17,6 @@ export async function bundleNodeEntry(format: 'cjs' | 'esm', outdir: string): Pr
     format,
     target: 'node',
     minify: true,
-    sourcemap: 'linked',
     define: { URL_AST_ENGINE: JSON.stringify(engine.toString('base64')) },
   })
 }
