@@ -37,11 +37,8 @@ import { Template } from 'url-ast'
 const template = new Template('/users/:id.number?~tab')
 const request = template.parse('/users/42?tab=orders')
 
-const { id } = request.getParams()
-const { tab } = request.getSearchParams()
-
-console.log(id + 1) // 43
-console.log(tab) // orders
+request.getParams() // { id: 42 }
+request.getSearchParams() // { tab: "orders" }
 ```
 
 TypeScript knows that the first value is a number and that the second may be missing, because `~` marks it as optional.

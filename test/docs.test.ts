@@ -11,6 +11,9 @@ const pages = [...new Bun.Glob('**/*.md').scanSync(join(root, 'docs'))]
   .filter((page) => !page.includes('node_modules/') && !withoutExamples.includes(page.replace('pt-BR/', '')))
   .sort()
 
+/** Prints the calls written as `request.getParams() // expected`, so that their result is checked too. */
+const printCalls = (code: string) => code.replace(/^(\w+\.get\w+\(\)) (?=\/\/ )/gm, 'console.log($1) ')
+
 /** `console.log(...) // expected`, or a block of `// expected` lines. */
 function expectedOutput(code: string): string {
   return code.split('\n').flatMap((line) => {
@@ -31,7 +34,8 @@ test.each(['README.md', ...pages.map((page) => `docs/${page}`)])('the examples o
   const text = await Bun.file(join(root, path)).text()
   const examples = [...text.matchAll(/^```ts\n([\s\S]*?)^```/gm)].map((match) => match[1]!)
   expect(examples.length).toBeGreaterThan(0)
-  for (const [index, code] of examples.entries()) {
+  for (const [index, example] of examples.entries()) {
+    const code = printCalls(example)
     const file = join(directory, `${path.replaceAll('/', '-')}-${index}.ts`)
     await writeFile(file, code.replaceAll('from \'url-ast\'', 'from \'../../src\''))
     const { stdout, stderr } = Bun.spawnSync(['bun', file], { env: { ...process.env, NO_COLOR: '1' } })
