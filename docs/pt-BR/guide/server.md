@@ -1,3 +1,7 @@
+---
+description: "Como usar em um servidor ou com um roteador e responder 400?"
+---
+
 # Uso com roteador ou servidor
 
 Um roteador escolhe qual função responde a uma URL. O url-ast não faz isso: ele lê os valores depois que a função foi escolhida.

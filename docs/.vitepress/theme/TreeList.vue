@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import type { Branch } from './evaluate'
+import type { Texts } from './texts'
 
-defineProps<{ branches: Branch[], optional: string }>()
+defineProps<{ branches: Branch[], texts: Texts }>()
 </script>
 
 <template>
 	<ul class="tree-list">
-		<li v-for="(branch, index) in branches" :key="index" :data-part="branch.part">
+		<li v-for="(branch, index) in branches" :key="index">
 			<code>{{ branch.text }}</code>
-			<span>{{ branch.kind }}<template v-if="branch.type">, {{ branch.type }}</template><template v-if="branch.optional">, {{ optional }}</template></span>
-			<TreeList v-if="branch.body.length" :branches="branch.body" :optional="optional" />
+			<span><template v-if="branch.field">{{ branch.field }}: </template>{{ branch.kind }}<template v-if="branch.name">, {{ branch.name }}</template><template v-if="branch.optional">, {{ texts.optional }}</template><template v-if="branch.catchAll">, {{ texts.catchAll }}</template></span>
+			<TreeList v-if="branch.body.length" :branches="branch.body" :texts="texts" />
 		</li>
 	</ul>
 </template>
@@ -38,7 +39,7 @@ defineProps<{ branches: Branch[], optional: string }>()
 	background: none;
 	font-size: 0.9375rem;
 	font-weight: 700;
-	color: var(--part, var(--vp-c-text-1));
+	color: var(--vp-c-text-1);
 	overflow-wrap: anywhere;
 }
 

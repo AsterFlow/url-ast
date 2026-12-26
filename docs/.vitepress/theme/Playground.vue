@@ -17,7 +17,7 @@ const url = ref(english.pairs[0]!.url)
 const scene = ref('0')
 
 const reading = computed(() => engine.value && evaluate(engine.value, template.value, url.value))
-const links = computed(() => reading.value ? connect(reading.value, template.value) : [])
+const links = computed(() => reading.value ? connect(reading.value) : [])
 
 const current = computed(() => texts.value.pairs.findIndex((pair) => pair.template === template.value && pair.url === url.value))
 
@@ -79,9 +79,9 @@ onMounted(start)
 		<details v-if="reading?.trees.length">
 			<summary>{{ texts.tree }}</summary>
 			<div class="trees">
-				<div v-for="{ source, branches } in reading.trees" :key="source">
+				<div v-for="{ source, root } in reading.trees" :key="source">
 					<h3>{{ texts.trees[source] }}</h3>
-					<TreeList :branches="branches" :optional="texts.optional" />
+					<TreeList :branches="[root]" :texts="texts" />
 				</div>
 			</div>
 		</details>

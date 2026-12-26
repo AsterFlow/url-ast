@@ -4,7 +4,7 @@ Versions follow [Semantic Versioning](https://semver.org). The dates are those o
 
 ## 6.0.0 (not released yet)
 
-Everything that 5.0.0 exports is still there, with the same method signatures and inferred types, but some results changed. The engine, the WebAssembly program that reads the text, was rewritten from Rust to [Blood](https://github.com/anomalyco/blood).
+The syntax tree is new, the old one was removed, and some results changed. The engine, the WebAssembly program that reads the text, was rewritten from Rust to [Blood](https://github.com/anomalyco/blood).
 
 One correction is in the inferred types. They now work with `exactOptionalPropertyTypes`, an option that `tsc --init` turns on. With it, 5.0.0 gave `string[]` for `getParams()` and a `Map` for `getSearchParams()`, even with a template.
 
@@ -19,13 +19,28 @@ These results changed. [Move from 5 to 6](https://asterflow.github.io/url-ast/pr
 - A fragment with an invalid `%` is returned as it was written.
 - An `enum[` list without its closing bracket accepts only the listed values.
 - Empty types and invalid names, such as `/:a.` and `/pre[id]`, are reported in `errors`.
+- A `~` at the start of a text segment, as in `/~x/:id`, is an error and stays in the path. It used to disappear.
 - In the browser, [a few more calls](https://asterflow.github.io/url-ast/project/upgrade#in-the-browser-before-the-engine-starts) need `initWasm()` first.
+
+### Breaking changes
+
+All but the last affect only code that uses the syntax tree. [Replace the syntax tree](https://asterflow.github.io/url-ast/project/upgrade#syntax-tree) lists what to use for each removed name.
+
+- `ast.root` holds the new tree: plain objects with a `type` in text, such as `Parameter`, and the names of the URL standard RFC 3986.
+- The class `Node`, `ast.nodes`, `ast.flatNodes`, `ast.expressions` and the methods that found nodes, such as `getPathNodes()` and `getContent()`, were removed.
+- `InternalExpression`, `ContentTypes` and the other lists of node kinds were removed, with their helper functions and the types of the old nodes.
+- `ast.toJSON()` returns `ast.root` and has no argument. `ast.toString()` has no arguments either.
+- `ast.getBuffer()`, `AST.fromBuffer()` and the options `nodes`, `isDynamic` and `ast`, which received a ready tree, were removed.
+- `AST<string>` is the type of the tree of a template. For a template or a URL, write `AST<string, ParseMode>`.
+- `getBuffer()` of a template saves only its text and mode, so the bytes are different. Bytes saved by 5.0.0 still load, and a loaded template now lists its mistakes in `errors`.
 
 ### Added
 
+- [`walk()`](https://asterflow.github.io/url-ast/reference/api#ast-find) visits the nodes of a tree, and `visitorKeys` lists the fields that hold other nodes.
 - [`Template`](https://asterflow.github.io/url-ast/reference/api#template) is created once, and its `parse(url)` reads each URL.
 - [`parseUrl(url)`](https://asterflow.github.io/url-ast/reference/api#parseurl) reads a URL without a template.
 - `Template.fromBuffer()` loads a template saved with `getBuffer()`.
+- `GUIDE.md`, in the package, explains the library on one page, for people and AI agents. The site also has [`llms.txt`](https://asterflow.github.io/url-ast/llms.txt).
 
 ### Deprecated
 

@@ -1,5 +1,5 @@
 import { expect, describe, it } from 'bun:test'
-import { Analyze, AST, ErrorLog, Node } from '../src'
+import { Analyze, AST, ErrorLog } from '../src'
 
 const template = new Analyze('/:value')
 const decode = (text: string) => new Analyze(`/${text}`, template).getParams().value
@@ -51,9 +51,15 @@ describe('Text for a terminal', () => {
     expect(stripAnsi(new AST('/a').toString())).toContain('-')
   })
 
-  it('should print nodes with unknown expressions', () => {
-    const printed = stripAnsi(new AST('abc', { nodes: [new Node(0, 999 as never, 0, 3)] }).toString())
-    expect(printed).toContain('Unknown')
-    expect(printed).toEndWith('Path: abc')
+  it('should name the nodes and the types as the tree does', () => {
+    const input = 'h/*/[x/:~r.enum[a]=b?q#f'
+    const printed = stripAnsi(new AST(input).toString())
+    const rows = printed.split('\n').slice(2, -2).map((line) => line.trim().split(/\s{2,}/).slice(-5, -2).join(' '))
+    expect(rows).toEqual([
+      'Authority - -', 'Host - -', 'Path - -', 'PathSegment - -', 'Wildcard - -', 'PathSegment - -', 'Invalid - -',
+      'PathSegment - -', 'Parameter - Yes', 'Name - -', 'TypeAnnotation enum -', 'Member - -', 'Default - -',
+      'Query - -', 'Parameter - -', 'Name - -', 'Fragment - -',
+    ])
+    expect(printed).toEndWith(`Path: ${input}`)
   })
 })

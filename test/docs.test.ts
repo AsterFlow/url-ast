@@ -30,7 +30,7 @@ beforeAll(async () => {
 })
 afterAll(() => rm(directory, { recursive: true }))
 
-test.each(['README.md', ...pages.map((page) => `docs/${page}`)])('the examples of %s print what they say', async (path) => {
+test.each(['README.md', 'GUIDE.md', ...pages.map((page) => `docs/${page}`)])('the examples of %s print what they say', async (path) => {
   const text = await Bun.file(join(root, path)).text()
   const examples = [...text.matchAll(/^```ts\n([\s\S]*?)^```/gm)].map((match) => match[1]!)
   expect(examples.length).toBeGreaterThan(0)
@@ -56,3 +56,12 @@ test('the examples compile', async () => {
   const errors = check.stdout.toString().split('\n').filter((line) => !/^(src\/|\s|$)/.test(line))
   expect(errors).toEqual([])
 }, 60_000)
+
+/** The level and the address of each heading. The changelog in English is the file of the package, with its own headings. A Portuguese heading carries the address of the English one. */
+const outline = (text: string) => [...text.replace(/^```[\s\S]*?^```/gm, '').matchAll(/^(#{2,}) (.+?)(?: \{#([\w-]+)\})?$/gm)]
+  .map(([, level, title, id]) => `${level} ${id ?? title!.toLowerCase().replace(/[^\w]+/g, '-').replace(/^-|-$/g, '')}`)
+
+test.each([...new Bun.Glob('{guide,reference,project}/*.md').scanSync(join(root, 'docs'))].filter((page) => page !== 'project/changelog.md').sort())('%s has the same sections in Portuguese', async (page) => {
+  const [english, portuguese] = await Promise.all(['docs', 'docs/pt-BR'].map((folder) => Bun.file(join(root, folder, page)).text()))
+  expect(outline(portuguese!)).toEqual(outline(english!))
+})

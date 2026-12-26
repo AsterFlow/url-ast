@@ -6,7 +6,10 @@ namespace urlast.abi
 pub fn mark(mut out: [u32], secret: u32) { urlast.answer.seal(mut out, secret) }
 
 /// Size of a buffer. For inputs of `bytes` bytes and programs of `bound`: words and text of a request, words and text of a compilation.
-/// For `bytes` bytes and `bound` nodes: bytes of `save`, words of `load`, of `parts` and of `json`.
+/// For `bytes` bytes of texts: bytes of `save`. Then the words of `load`.
+/// The last one is the words of a compilation with its tree, or of `ua_tree`. The largest answers are lists of the shortest
+/// declarations. In a template, the 2 bytes of `:a` or `a&` take at most 36 words: 16 of the program, 8 of the tree, and 12 of parser
+/// nodes, pairs and names. In a URL, the 2 bytes of `=&` take 12. The rest of an answer fits in the 2048 words.
 @export("ua_room")
 pub fn room(which: u32, bytes: u32, bound: u32) -> u32 {
 	match which {
@@ -14,16 +17,16 @@ pub fn room(which: u32, bytes: u32, bound: u32) -> u32 {
 		1 => 8192 + 16 * bytes + bound,
 		2 => 2048 + 16 * bytes,
 		3 => 16384 + 64 * bytes,
-		4 => urlast.tree.save_room(bound.to_u64(), bytes.to_u64()).to_u32(),
-		5 => urlast.tree.load_room(bytes.to_u64()).to_u32(),
-		6 => urlast.tree.LIST.to_u32() + bound,
-		_ => urlast.json.room(bound.to_u64()).to_u32(),
+		4 => 15 + bytes,
+		5 => 5,
+		_ => 2048 + 18 * bytes,
 	}
 }
 
+/// With `is_tree`, `out` has the size of a compilation with its tree.
 @export("ua_compile")
-pub fn compile(input: [u8], n: u32, units: u32, mut out: [u32], mut text: [u8]) -> u32 {
-	urlast.template.compile(input[0..n.to_u64()], units.to_u64(), mut out, mut text)
+pub fn compile(input: [u8], n: u32, units: u32, is_tree: u32, mut out: [u32], mut text: [u8]) -> u32 {
+	urlast.template.compile(input[0..n.to_u64()], units.to_u64(), is_tree != 0, mut out, mut text)
 }
 
 @export("ua_request")
@@ -42,49 +45,19 @@ pub fn tree(input: [u8], n: u32, units: u32, mut out: [u32], mut text: [u8]) -> 
 	urlast.tree.url(input, n.to_u64(), units.to_u64(), mut out, mut text)
 }
 
-@export("ua_dynamic")
-pub fn dynamic(nodes: [u32]) -> u32 { if urlast.tree.dynamic(nodes) { 1 } else { 0 } }
-
-@export("ua_find")
-pub fn find(nodes: [u32], input: [u16], name: [u16]) -> u32 { urlast.tree.named(nodes, input, name) }
-
-@export("ua_kind")
-pub fn kind(nodes: [u32], expression: f64, position: f64) -> u32 { urlast.tree.typed(nodes, expression, position) }
-
-@export("ua_value")
-pub fn value(nodes: [u32], index: u32) -> u32 { urlast.tree.value(nodes, index.to_u64()) }
-
-@export("ua_parts")
-pub fn parts(nodes: [u32], mut out: [u32]) -> u32 { urlast.tree.parts(nodes, mut out) }
-
-@export("ua_default")
-pub fn default_type(expression: u32) -> u32 { urlast.tree.default_type(expression) }
-
-/// The JSON of nodes as a list of steps, see `json.blood`. `is_tree`: grouped by layer, else the first node alone.
-@export("ua_json")
-pub fn json(nodes: [u32], is_tree: u32, is_readable: u32, mut out: [u32]) -> u32 { urlast.json.write(nodes, is_tree != 0, is_readable != 0, mut out) }
-
-/// Writes the readable name of a code as ASCII. Returns its length, 0 for none.
-@export("ua_label")
-pub fn label(code: u32, mut out: [u8]) -> u32 { spell(urlast.tree.label(code), mut out) }
-
-/// Writes a name that the steps of `ua_json` refer to, as `ua_label`.
-@export("ua_word")
-pub fn word(index: u32, mut out: [u8]) -> u32 { spell(urlast.json.word(index), mut out) }
-
-priv fn spell(name: [u8], mut out: [u8]) -> u32 {
-	for i: u64 in 0..name.len { out[i] = name[i] }
-	name.len.to_u32()
+/// Writes a text without its escapes, or as it is when one is malformed. Returns its length.
+@export("ua_decode")
+pub fn decode(bytes: [u8], mut out: [u8]) -> u32 {
+	let c = urlast.text.Cursor {}
+	urlast.text.decode_or_raw(bytes, 0, bytes.len, mut out, mut c)
+	c.at.to_u32()
 }
 
 @export("ua_save")
-pub fn save(nodes: [u32], input: [u8], form: u32, base: [u8], mut out: [u8]) -> u32 { urlast.tree.save(nodes, input, form, base, mut out) }
+pub fn save(input: [u8], mode: u32, base: [u8], mut out: [u8]) -> u32 { urlast.tree.save(input, mode, base, mut out) }
 
 @export("ua_load")
-pub fn load(bytes: [u8], form: u32, mut out: [u32]) -> u32 { urlast.tree.load(bytes, form, mut out) }
-
-@export("ua_load_nodes")
-pub fn load_nodes(bytes: [u8], at: u32, roots: u32, mut out: [u32]) -> u32 { urlast.tree.load_nodes(bytes, at.to_u64(), roots.to_u64(), mut out) }
+pub fn load(bytes: [u8], mut out: [u32]) -> u32 { urlast.tree.load(bytes, mut out) }
 
 @export("ua_table")
 pub fn table(nodes: [u32], input: [u16], mut stack: [u32], mut out: [u16]) -> u32 { urlast.render.table(nodes, input, mut stack, mut out) }

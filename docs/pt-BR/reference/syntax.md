@@ -1,4 +1,5 @@
 ---
+description: "O que significa cada forma de um template, com uma URL e o resultado?"
 outline: [2, 3]
 ---
 
@@ -85,7 +86,10 @@ Estes caracteres são recusados no texto fixo:
 | --- | --- |
 | `:` `[` | iniciam um parâmetro, que precisa de um segmento só dele |
 | `&` `;` | pertencem à query |
+| `~`, no começo de um segmento | torna um parâmetro opcional, como em `:~id` |
 | `//` | há um segmento vazio entre as duas barras |
+
+Para escrever um desses caracteres como texto, codifique-o: `%3A` para `:`, `%5B` para `[` e `%7E` para um `~` no começo de um segmento. `/a%3Ab/:id` descreve o caminho `/a:b/42`.
 
 ### Parâmetro obrigatório: `:name` ou `[name]` {#required}
 
@@ -115,6 +119,8 @@ Os parâmetros são preenchidos por posição, da esquerda para a direita. Na pr
 | Template | URL | Resultado |
 | --- | --- | --- |
 | `/:~a/:b` | `/1` | `E_MISSING_PARAM` |
+
+Só um parâmetro pode ser opcional, no caminho ou na [query](#query). Texto fixo não pode: `/~v1/users/:id` é um erro, registrado em `template.errors`. Para um prefixo que pode faltar, use dois templates, `/v1/users/:id` e `/users/:id`, e registre os dois caminhos no roteador.
 
 ### Tipo: `:name.type` ou `[name.type]` {#path-type}
 

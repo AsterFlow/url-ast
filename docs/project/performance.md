@@ -1,3 +1,7 @@
+---
+description: "How fast is it next to other libraries, and where is another one faster?"
+---
+
 <script setup>
 import Results from '../data/results.vue'
 </script>
@@ -56,13 +60,25 @@ The libraries do not always do the same work, so read these cases with care:
 
 ## Results {#results}
 
+<llm-only>
+
+RESULTS_TABLE
+
+</llm-only>
+
 <Results />
 
 ## Where url-ast loses {#where-url-ast-loses}
 
-Other libraries are faster at two jobs. To split a whole URL into its parts, use `new URL()`. To read only the query, as text, `fast-querystring` takes less time.
+Other libraries are faster at two jobs. To split a whole URL into its parts, use `new URL()`. To read only the query, as text, `fast-querystring` takes less time in Bun.
 
 The table shows every case where another library was faster.
+
+<llm-only>
+
+LOSSES_TABLE
+
+</llm-only>
 
 <Results losses />
 

@@ -1,10 +1,14 @@
+---
+description: "O que mudou em cada versão?"
+---
+
 # Histórico de versões
 
 As versões seguem o [Versionamento Semântico](https://semver.org/lang/pt-BR/). As datas são as das publicações no npm, em UTC.
 
 ## 6.0.0 (ainda não publicada)
 
-Tudo o que a 5.0.0 exporta continua lá, com as mesmas assinaturas de métodos e os mesmos tipos inferidos, mas alguns resultados mudaram. O motor, o programa em WebAssembly que lê o texto, foi reescrito de Rust para [Blood](https://github.com/anomalyco/blood).
+A árvore sintática é nova, a antiga foi removida e alguns resultados mudaram. O motor, o programa em WebAssembly que lê o texto, foi reescrito de Rust para [Blood](https://github.com/anomalyco/blood).
 
 Uma correção está nos tipos inferidos. Eles agora funcionam com `exactOptionalPropertyTypes`, uma opção que o `tsc --init` liga. Com ela, a 5.0.0 dava `string[]` em `getParams()` e um `Map` em `getSearchParams()`, mesmo com um template.
 
@@ -19,13 +23,28 @@ Estes resultados mudaram. A página [Da versão 5 para a 6](/pt-BR/project/upgra
 - Um fragmento com um `%` inválido é devolvido como foi escrito.
 - Uma lista `enum[` sem o colchete final aceita só os valores listados.
 - Tipos vazios e nomes inválidos, como `/:a.` e `/pre[id]`, são registrados em `errors`.
+- Um `~` no começo de um segmento de texto, como em `/~x/:id`, é um erro e continua no caminho. Antes ele sumia.
 - No navegador, [mais algumas chamadas](/pt-BR/project/upgrade#in-the-browser-before-the-engine-starts) precisam de `initWasm()` antes.
+
+### Mudanças incompatíveis
+
+Todas, menos a última, só afetam o código que usa a árvore sintática. A seção [Troque a árvore sintática](/pt-BR/project/upgrade#syntax-tree) lista o que usar no lugar de cada nome removido.
+
+- `ast.root` contém a árvore nova: objetos simples com um `type` em texto, como `Parameter`, e os nomes da norma de URLs, a RFC 3986.
+- A classe `Node`, `ast.nodes`, `ast.flatNodes`, `ast.expressions` e os métodos que encontravam nós, como `getPathNodes()` e `getContent()`, foram removidos.
+- `InternalExpression`, `ContentTypes` e as outras listas de tipos de nó foram removidas, com as funções auxiliares delas e os tipos dos nós antigos.
+- `ast.toJSON()` retorna `ast.root` e não tem argumento. `ast.toString()` também não tem argumentos.
+- `ast.getBuffer()`, `AST.fromBuffer()` e as opções `nodes`, `isDynamic` e `ast`, que recebiam uma árvore pronta, foram removidos.
+- `AST<string>` é o tipo da árvore de um template. Para um template ou uma URL, escreva `AST<string, ParseMode>`.
+- `getBuffer()` de um template salva só o texto e o modo, então os bytes são diferentes. Os bytes salvos pela 5.0.0 ainda carregam, e um template carregado agora lista os seus erros em `errors`.
 
 ### Novidades
 
+- [`walk()`](/pt-BR/reference/api#ast-find) visita os nós de uma árvore, e `visitorKeys` lista os campos que contêm outros nós.
 - [`Template`](/pt-BR/reference/api#template) é criado uma vez, e o `parse(url)` dele lê cada URL.
 - [`parseUrl(url)`](/pt-BR/reference/api#parseurl) lê uma URL sem template.
 - `Template.fromBuffer()` carrega um template salvo com `getBuffer()`.
+- O `GUIDE.md`, no pacote, explica a biblioteca em uma página (em inglês), para pessoas e agentes de IA. O site também tem o [`llms.txt`](https://asterflow.github.io/url-ast/llms.txt).
 
 ### Obsoletos
 

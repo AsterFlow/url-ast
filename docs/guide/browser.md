@@ -1,3 +1,7 @@
+---
+description: "How do I start the engine in a browser, a bundler or an edge runtime?"
+---
+
 # Browser and edge
 
 The rules of url-ast live in an engine, a WebAssembly (WASM) file that browsers and servers can run. In Node, Bun and Deno the engine starts at import. In a browser, your code loads it first. The same goes for some edge runtimes, servers that run close to the user, such as Cloudflare Workers.
@@ -15,6 +19,8 @@ initWasm(engine).then(() => {
 ```
 
 The `?url` at the end of the import is a Vite feature. It copies the file to the built site and gives its address. Always pass it: without the address, the development server of Vite does not find the engine. This was tested with Vite 5.
+
+The build of Vite 5 refuses `await` outside a function, so the example uses `.then()`. To write `await initWasm(engine)` at the top of a module, set `build.target` to `'esnext'`.
 
 ## Start the engine once
 

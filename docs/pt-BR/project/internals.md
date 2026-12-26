@@ -79,7 +79,7 @@ Cada ida ao motor leva um pouco de tempo, e copiar texto também. Por isso, o Ja
 
 O template também lembra se você lê o caminho, a query ou os dois. Depois da primeira URL, tudo o que você costuma ler volta em uma só ida.
 
-A árvore sintática e a lista de erros só são preparadas quando você pede `ast` ou `errors`.
+A árvore sintática só é preparada quando você lê `ast.root`, e a lista de erros, quando você lê `errors`.
 
 ## Quando o motor falha {#when-the-engine-fails}
 

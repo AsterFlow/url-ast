@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url'
 import { transformerTwoslash } from '@shikijs/vitepress-twoslash'
 import { defineConfig, type DefaultTheme } from 'vitepress'
+import llms from 'vitepress-plugin-llms'
+import { cleanMarkdown } from './agents'
 import numbers from '../data/numbers.json'
 import { english, portuguese, searchPortuguese, type Labels } from './labels'
 
@@ -51,7 +53,17 @@ export default defineConfig({
 			},
 		})],
 	},
+	buildEnd: ({ outDir }) => cleanMarkdown(outDir),
 	vite: {
+		/** The English pages as Markdown for AI agents: `llms.txt`, `llms-full.txt` and one `.md` for each page. */
+		plugins: [llms({
+			domain: 'https://asterflow.github.io',
+			ignoreFiles: ['index.md', 'playground.md', 'pt-BR/**', 'project/contribute.md', 'project/internals.md'],
+			sidebar: sidebar(english, '/'),
+			title: 'url-ast',
+			description: english.description,
+			details: 'These pages describe version 6. Create a template with `new Template(template)` and read a URL with `template.parse(url)`. `new Analyze(...)`, from version 5, is deprecated. Most tasks need only two pages: Template syntax, and Use with a router or server. In a browser, read Browser and edge too.',
+		})],
 		resolve: {
 			alias: { 'url-ast': fileURLToPath(new URL('../../dist/browser/browser.js', import.meta.url)) },
 		},

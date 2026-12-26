@@ -30,6 +30,7 @@ pub enum Kind {
 	CatchAllType
 	Suffix // the suffix, the declaration, the opening and the closing bracket
 	Mixed // the misplaced text
+	Tilde
 	EmptyQuery // opening, name, closing
 	QuerySlash
 	QueryMark
@@ -118,6 +119,7 @@ priv fn message_of(kind: Kind) -> [u8] {
 		.CatchAllType => b"Catch-all segments cannot have a type annotation or a default value.",
 		.Suffix => b"Unexpected '\x01' after a bracket segment. The type goes inside the brackets: '\x03\x02\x01\x04'.",
 		.Mixed => b"Unexpected '\x01' inside a segment. A segment is static text or one declaration.",
+		.Tilde => b"Unexpected '~' at the start of a segment. An optional parameter is written ':~id', and '~' as text is written '%7E'.",
 		.EmptyQuery => b"Unexpected '?' after a parameter. An optional parameter is written '\x01\x02\x03'.",
 		.QuerySlash => b"Unexpected token '/'. A search parameter cannot be followed by 'Slash'.",
 		.QueryMark => b"Unexpected token '?'. A search parameter cannot be followed by 'Query'.",

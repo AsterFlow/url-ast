@@ -143,6 +143,26 @@ pub fn append(mut text: [u8], mut c: Cursor, s: [u8]) {
 	for i: u64 in 0..s.len { put(mut text, mut c, s[i]) }
 }
 
+/// Rewrites the text in place as one byte for each unit when every character is below U+0100, which is faster to read than
+/// UTF-8 outside. False, and the text stays, when one is not.
+@inline(never)
+@overflow(wrap)
+pub fn narrow(mut text: [u8], c: Cursor) -> bool {
+	if c.at == c.units { return true }
+	for i: u64 in 0..c.at { if text[i] > 0xC3u8 { return false } }
+	let to: u64 = 0
+	let i: u64 = 0
+	while i < c.at {
+		let byte: u8 = text[i]
+		i += 1
+		// 0xC2 and 0xC3 are the only first bytes here: the character is the second byte, plus 0x40 for 0xC3.
+		if byte >= 0x80u8 { byte = text[i] | ((byte & 1) << 6); i += 1 }
+		text[to] = byte
+		to += 1
+	}
+	true
+}
+
 /// Value of a hex digit, or 255.
 priv fn hex(c: u8) -> u8 {
 	if c >= '0' && c <= '9' { return c - '0' }

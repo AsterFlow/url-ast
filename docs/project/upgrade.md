@@ -1,10 +1,11 @@
 ---
+description: "How do I move from version 5 (Analyze) to version 6 (Template)?"
 outline: [2, 3]
 ---
 
 # Move from 5 to 6
 
-Version 6 corrects nine defects of 5.0.0, and each correction can change a result. This page helps you find the ones that affect your templates.
+Version 6 corrects nine defects of 5.0.0, and each correction can change a result. It also has a new syntax tree. This page helps you find the changes that affect your code.
 
 ## Check your templates {#check-your-templates}
 
@@ -48,14 +49,82 @@ You can change this later: the old names still work in version 6, and your edito
 
 `Template.fromBuffer()` loads only templates. If you saved URLs with `getBuffer()`, save their text instead.
 
+## Replace the syntax tree {#syntax-tree}
+
+Skip this section if your code does not read `ast`, call `parse()` or import node names. [The syntax tree](/reference/api#ast), the template or URL split into its parts, is new in version 6, and the old one is gone.
+
+Its nodes are plain objects with a `type` in text. Start at `ast.root`, and use `walk()` to visit every node:
+
+```ts
+import { Template, walk } from 'url-ast'
+
+const { root } = new Template('/users/:id.number?~tab').ast
+
+console.log(root.path.segments.length) // 2
+walk(root, (node) => {
+	if (node.type === 'Parameter') console.log(node.name, node.optional)
+})
+// id false
+// tab true
+```
+
+### Read the tree {#tree-members}
+
+| Before | Now |
+| --- | --- |
+| `ast.nodes`, `ast.flatNodes`, `ast.expressions` | `ast.root`, `walk(ast.root, enter)` |
+| `ast.getPathNodes()` | `ast.root.path.segments` |
+| `ast.getQueryNode()?.body` | `ast.root.query?.parameters` |
+| `ast.getFragmentNode()` | `ast.root.fragment` |
+| `ast.getOriginNodes()` | `ast.root.scheme`, `ast.root.authority` |
+| `ast.getNode(text)`, `ast.getNodeByType(kind)` | `walk()`, checking `node.type` |
+| `ast.getContent(node)` | `ast.input.slice(node.start, node.end)` |
+| `ast.getType(name)`, `ast.getValue(name)` | `typeAnnotation` and `default` of the `Parameter` node |
+| `ast.toJSON(true)` | `ast.toJSON()`, which returns `ast.root` |
+| `ast.toString(nodes, input)` | `ast.toString()`, with the new names |
+| `ast.getBuffer()`, `AST.fromBuffer(bytes)` | save the text and call `parse()` |
+| `new AST(input, { nodes, isDynamic })`, `new Analyze(input, { ast })` | removed |
+
+`ast.input`, `ast.errors` and `ast.isDynamic` are the same.
+
+### Fields of a node {#tree-nodes}
+
+| Before | Now |
+| --- | --- |
+| `node.expression` | `node.type`, a text such as `"Parameter"` |
+| `node.type`, a number | `typeAnnotation.name` |
+| `node.body` | `segments`, `parts`, `parameters`, `members` |
+| `loc.start.column`, `loc.end.column` in the JSON | `start`, `end` |
+| `node.id` | removed |
+| the class `Node`, with its `set` methods, `writeToBuffer()` and `Node.SIZE` | plain objects, of the type `ASTNode` |
+
+The positions of the query and the fragment no longer include the `?` and the `#`.
+
+### Exported names {#tree-names}
+
+| Before | Now |
+| --- | --- |
+| `InternalExpression`, `ContentTypes`, `OriginExpression`, `ParameterDelimiters`, `GeneralDelimiters`, `DynamicVariableDelimiters`, `Operators`, `CatchAllExpression` | the texts of [`node.type`](/reference/api#node-kinds) |
+| `contentTypeFromAnnotation()`, `typeAnnotationAfterDot()`, `baseTypeKeyFromAnnotation()`, `parseEnumVariantsFromAnnotation()` | `typeAnnotation.name`, `typeAnnotation.members` |
+| `SemanticTokens`, `RawTokens`, `grammarTokens`, `DYNAMIC_EXPRESSIONS`, `CONTENT_TYPE_MAP` | removed |
+| `ASTJSON`, `NodeJSON`, `ASTOriginJSON`, `ASTPathJSON`, `ASTQueryJSON`, `ASTFragmentJSON`, `NodeLocation`, `SourceLocation` | `UrlTemplateNode`, `UrlNode`, `ASTNode` |
+| `ProtocolNode`, `HostNode`, `PortNode`, `SeparatorNode`, `PathExpressionNode`, `QueryExpressionNode`, `QueryParameterNode`, `CatchAllSegmentNode`, `PathSegment` | the [new node types](/reference/api#node-kinds), such as `AuthorityNode` |
+| `DisplayRow`, `AllValues`, `AllDelimiters` | removed |
+| `ASTOptionalOptions` | `{ mode?: ParseMode }` |
+| `AST<string>`, for a template or a URL | `AST<string, ParseMode>` |
+
+`ASTNode`, `BaseNode` and `PathSegmentNode` keep their names and describe the new nodes. `AST<string>` is now only the tree of a template.
+
 ## What stays the same {#what-stays-the-same}
 
 These parts are the same as in 5.0.0:
 
 - import paths
-- every name that 5.0.0 exports
-- method signatures
+- names and signatures of the methods that read values, such as `getParams()` and `getPathname()`
+- `ErrorLog` and `formatErrors()`
 - inferred types
+
+Templates that 5.0.0 saved with `getBuffer()` still load. In version 6, a loaded template also lists its mistakes in `errors`, which was empty before.
 
 The inferred types now also work with the TypeScript option `exactOptionalPropertyTypes`, where 5.0.0 lost them. [The changelog](/project/changelog) says whether version 6 is on npm.
 
@@ -152,6 +221,7 @@ These templates had no error in 5.0.0. In version 6 each one lists `E_INVALID_SY
 | `/?a.` | no type after the dot | `/?a` or `/?a.number` |
 | `/pre[id]` | text and a parameter in one segment | `/pre/:id` |
 | `/[id]post` | text and a parameter in one segment | `/:id/post` |
+| `/~x` | a `~` before text, which 5.0.0 removed from the path | `/:~x`, or `/%7Ex` for the text `~x` |
 | `/[id(x)]` | a text pattern, which templates do not have | `/:id.enum[a,b]` |
 | `/:a b` | a space in a name | `/:ab` |
 | `/:a,b` | a comma in a name | `/:ab` |

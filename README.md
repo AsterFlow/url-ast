@@ -43,7 +43,7 @@ request.getSearchParams() // { tab: "orders" }
 
 TypeScript knows that the first value is a number and that the second may be missing, because `~` marks it as optional.
 
-A URL such as `/users/abc` is refused: the read throws an error with a code, the name of the parameter and its position.
+A URL such as `/users/abc` is refused: the read throws an error with a code, the name of the parameter and its position. A mistake in the template does not throw; it is listed in `template.errors`.
 
 It runs on Node 20 or later, Bun, Deno and browsers, and has no dependencies. In a browser, [start its WebAssembly part](https://asterflow.github.io/url-ast/guide/browser) before the first read.
 
@@ -53,12 +53,12 @@ Nanoseconds to read the path and the query of one request, `/users/1000/posts/he
 
 | Library | Node 26 | Bun 1.4 |
 | --- | ---: | ---: |
-| **url-ast 6 (Blood)** | **378** | **332** |
-| fast-querystring | 953 | 1,005 |
-| Native `URL` | 1,372 | 1,264 |
-| query-string | 2,291 | 1,656 |
-| qs | 2,324 | 1,994 |
-| url-parse | 3,145 | 2,754 |
+| **url-ast 6 (Blood)** | **345** | **287** |
+| fast-querystring | 819 | 962 |
+| Native `URL` | 1,162 | 1,150 |
+| query-string | 1,954 | 1,496 |
+| qs | 2,079 | 1,837 |
+| url-parse | 2,838 | 2,661 |
 
 The other libraries have no templates, so each one got the extra code that gives the same result. For only the query, or for splitting a whole URL, [some of them are faster](https://asterflow.github.io/url-ast/project/performance).
 
@@ -71,6 +71,7 @@ url-ast does not choose which route a URL belongs to, so [use it beside your rou
 The site is in [English](https://asterflow.github.io/url-ast/) and [Brazilian Portuguese](https://asterflow.github.io/url-ast/pt-BR/).
 
 - [Get started](https://asterflow.github.io/url-ast/guide/start)
+- [Guide on one page](https://github.com/AsterFlow/url-ast/blob/main/GUIDE.md), also in the package, for people and AI agents
 - [Template syntax](https://asterflow.github.io/url-ast/reference/syntax)
 - [Error codes](https://asterflow.github.io/url-ast/reference/codes)
 - [Playground](https://asterflow.github.io/url-ast/playground), which reads your template and URL in the page

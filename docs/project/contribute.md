@@ -68,14 +68,16 @@ A missing tool stops the build with a message that says how to install it. If yo
 | `engine/template.blood` | reads templates |
 | `engine/url.blood` | reads URLs |
 | `engine/query.blood` | reads the query of a URL |
+| `engine/syntax.blood` | finds the nodes of the syntax tree |
 | `engine/cast.blood` | converts values to their types |
 | `engine/errors.blood` | has the texts of the errors |
 | `src/api.ts` | has the public classes |
+| `src/tree.ts` | has the types of the nodes and builds the syntax tree |
 | `src/bridge.ts` | talks to the engine |
 
 ### Change the syntax {#change-the-syntax}
 
-A change in the template syntax usually needs two edits: the rule in the engine and the inferred type. [How it works](/project/internals) explains how the two sides meet.
+A change in the template syntax needs at least two edits: the rule in the engine and the inferred type. A new value type needs more, and [AGENTS.md](https://github.com/AsterFlow/url-ast/blob/main/AGENTS.md) lists them. [How it works](/project/internals) explains how the two sides meet.
 
 ## Build {#build}
 
@@ -101,7 +103,7 @@ A pull request to `main` runs all of these except the watch command, after a bui
 
 ### Results that changed {#parity}
 
-One test, `test/parity.test.ts`, compares the results with the published 5.0.0. Only the [nine changes of version 6](/project/upgrade) may differ, so it fails when your change alters another result.
+One test, `test/parity.test.ts`, compares the values and errors with the published 5.0.0. Only the [nine changes of version 6](/project/upgrade) may differ, so it fails when your change alters another result that it covers. It does not cover every input: add a test for the one that you changed.
 
 ## This site {#this-site}
 

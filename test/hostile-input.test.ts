@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { Analyze, AST, ErrorLog, parse } from '../src'
+import { Analyze, AST, ErrorLog, parse, walk, type ASTNode, type ParseMode } from '../src'
 import { engineMemory, guard } from '../src/bridge'
 
 const HEADER_LIMIT = 16 * 1024
@@ -15,7 +15,9 @@ function expectHealthy() {
   expect(request.getSearchParams()).toEqual({ page: 2, q: 'z' } as never)
   expect([request.getProtocol(), request.getHostname(), request.getPort(), request.getPathname()]).toEqual(['http', 'h', '80', '/users/42/x/y'])
   expect(request.getFragment()).toEqual({ section: 'top' })
-  expect(request.ast.flatNodes).toHaveLength(14)
+  let nodes = 0
+  walk(request.ast.root, () => { nodes++ })
+  expect(nodes).toBe(20)
 }
 
 /** Runs `read`, which may only refuse a value, and with one of `codes`. */
@@ -60,19 +62,19 @@ function readAll(input: string) {
 }
 
 /** Offsets are inside the input, siblings do not overlap and the depth is bounded. */
-function expectTree(ast: AST<string>) {
-  const check = (nodes: AST<string>['nodes'], from: number, to: number, depth: number) => {
-    if (nodes.length > 0 && depth > 2) throw new Error(`Tree deeper than 2 levels for ${JSON.stringify(ast.input.slice(0, 80))}`)
-    let previous = from
-    for (const node of nodes) {
-      if (node.start < previous || node.end < node.start || node.end > to) {
-        throw new Error(`Node out of order at ${node.start}-${node.end} for ${JSON.stringify(ast.input.slice(0, 80))}`)
-      }
-      previous = node.end
-      check(node.body, node.start, node.end, depth + 1)
+function expectTree({ input, root }: AST<string, ParseMode>) {
+  /** Depth of each node, and where its last child ends. */
+  const seen = new Map<ASTNode, { depth: number, end: number }>()
+  walk(root, (node, parent) => {
+    const above = parent && seen.get(parent)
+    const depth = above ? above.depth + 1 : 0
+    if (depth > 5) throw new Error(`Tree deeper than 5 levels for ${JSON.stringify(input.slice(0, 80))}`)
+    if (node.start < (above?.end ?? 0) || node.end < node.start || node.end > (parent?.end ?? input.length)) {
+      throw new Error(`Node out of order at ${node.start}-${node.end} for ${JSON.stringify(input.slice(0, 80))}`)
     }
-  }
-  check(ast.nodes, 0, ast.input.length, 1)
+    if (above) above.end = node.end
+    seen.set(node, { depth, end: node.start })
+  })
 }
 
 /** Deterministic generator (mulberry32). */
@@ -99,7 +101,7 @@ describe('Hostile input', () => {
   it('reads a request with thousands of "?" as one query', () => {
     const request = new Analyze('/users/1/a' + '?'.repeat(4000), template)
     expect(request.getParams()).toEqual({ id: '1', rest: ['a'] })
-    expect(request.ast.getQueryNode()?.body).toHaveLength(1)
+    expect(request.ast.root.query?.parameters).toHaveLength(1)
   })
 
   it(`reads ${ITERATIONS} random inputs, each one followed by a plain request`, () => {
@@ -124,7 +126,7 @@ describe('Hostile input', () => {
     expect(request.getParams()).toEqual({ id: value, rest: [] })
     expect(request.getSearchParams()).toEqual({ page: 1, q: value } as never)
     expect(request.errors.map((error) => error.code)).toEqual(['E_INPUT_TOO_LONG'])
-    expect(parse(`/${value}`).nodes).toEqual([])
+    expect(parse(`/${value}`).root.path.segments).toEqual([])
     expect(() => new Analyze(`/${value}`, new Analyze('/:id.number')).getParams()).toThrow(/^Invalid numeric value/)
     expectHealthy()
   })
@@ -148,9 +150,9 @@ describe('Hostile input', () => {
     })
 
   it('numbers more than 256 nodes without losing any', () => {
-    const ast = parse('/a'.repeat(1000))
-    expect(ast.flatNodes).toHaveLength(1000)
-    expect(ast.getNode(999)).toBe(ast.nodes[999]!)
+    const { segments } = parse('/a'.repeat(1000)).root.path
+    expect(segments).toHaveLength(1000)
+    expect(segments[999]).toMatchObject({ start: 1999, end: 2000 })
   })
 })
 

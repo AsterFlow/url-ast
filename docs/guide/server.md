@@ -1,3 +1,7 @@
+---
+description: "How do I use it in a server or beside a router, and answer 400?"
+---
+
 # Use with a router or server
 
 A router chooses which function answers a URL. url-ast does not do that: it reads the values once the function is chosen.

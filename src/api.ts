@@ -1,10 +1,7 @@
-import { readDefaults } from '../scripts/defaults' with { type: 'macro' }
 import {
-  build,
   collect,
   decode,
   Field,
-  Form,
   guard,
   read,
   readTemplate,
@@ -14,6 +11,7 @@ import {
   Want,
   type Answer,
 } from './bridge'
+import { buildRoot, type UrlNode, type UrlTemplateNode } from './tree'
 import type {
   AnalyzeChain,
   AnalyzeConstructor,
@@ -26,9 +24,8 @@ import type {
   TemplateConstructor,
   TemplateInstance,
 } from './types/analyze'
-import type { ASTJSON, ASTOptionalOptions, NodeJSON, ParseMode } from './types/ast'
-import type { ErrorFields, Holder, LoadedTree, TreeFacts, TreeParts } from './types/engine'
-import type { AllValues, ContentTypes, InternalExpression } from './types/node'
+import type { ParseMode } from './types/ast'
+import type { ErrorFields, Holder, TemplateFacts } from './types/engine'
 
 /**
  * A mistake in a template, listed in `errors`, or a value refused by `getParams()` and
@@ -86,313 +83,77 @@ function toFields({ code, message, start, end }: ErrorLog): ErrorFields {
   return [code, message, start, end]
 }
 
-/** Type of a node built without one, by expression. The bundler reads it from the engine, because a `Node` may be built before the engine starts. */
-const defaultTypes = readDefaults() as Record<number, ContentTypes>
+const toLog = (fields: ErrorFields) => new ErrorLog(...fields)
 
-export class Node {
-  static readonly SIZE = 10 as const
-
-  public body: Node[] = []
-
-  constructor(
-    /**
-     * 1 Byte
-     */
-    public readonly id: number,
-    /**
-     * 1 Byte
-     */
-    public expression: AllValues = 0,
-    /**
-     * 2 Bytes
-     */
-    public start: number = 0,
-    /**
-     * 2 Bytes
-     */
-    public end: number = 0,
-    /**
-     * String value carried by the node.
-     */
-    public value: string = '',
-    /**
-     * 1 Byte
-     */
-    public type: ContentTypes | InternalExpression.None = defaultTypes[expression] ?? 0,
-    /**
-     * 1 Byte
-     */
-    public optional: boolean = false
-  ) {}
-
-  setExpression(expression: AllValues) {
-    this.expression = expression
-    return this
-  }
-
-  setType(type: ContentTypes) {
-    this.type = type
-    return this
-  }
-
-  setPosition(start: number, end: number) {
-    this.start = start
-    this.end = end
-
-    return this
-  }
-
-  setValue(value: string) {
-    this.value = value
-
-    return this
-  }
-
-  setBody(body: Node[]) {
-    this.body = body
-
-    return this
-  }
-
-  setOptional(isOptional: boolean) {
-    this.optional = isOptional
-    return this
-  }
-
-  toJSON(humanReadable: boolean = false): NodeJSON {
-    return guard((engine) => engine.json(flatten([this]), '', false, humanReadable)) as NodeJSON
-  }
+/** The syntax tree of a template or a URL. Nothing is parsed until a member needs it. */
+export class AST<const Path extends string = string, const Mode extends ParseMode = 'template'> {
+  readonly input: Path
+  private readonly mode: ParseMode
+  private facts: TemplateFacts | undefined
+  private built: UrlNode | UrlTemplateNode | undefined
+  private log: ErrorLog[] | undefined
+  /** Errors reported before `errors` was read. */
+  private readonly pending: ErrorLog[] = []
 
   /**
-   * Recursively writes this node and its descendants into a binary buffer.
-   *
-   * @param {Uint8Array} buffer Target buffer (a Node `Buffer` is also accepted).
-   * @param {number} currentOffset Current write offset.
-   * @returns {number} Next offset after this subtree has been written.
+   * @param input - Template or URL to parse.
+   * @param options - `mode`: how `input` is read (default `'template'`).
    */
-  writeToBuffer(buffer: Uint8Array, currentOffset: number): number {
-    const bytes = guard((engine) => engine.save(flatten([this]), '', Form.nodes))
-    buffer.set(bytes, currentOffset)
-    return currentOffset + bytes.length
+  constructor(input: Path, options?: { mode?: Mode }) {
+    assertInput(input)
+    this.input = input
+    this.mode = options?.mode ?? 'template'
   }
 
-  /**
-   * Recursively reads nodes and their children from a binary buffer.
-   *
-   * @param {Uint8Array} buffer Source buffer (a Node `Buffer` is also accepted).
-   * @param {number} currentOffset Starting offset.
-   * @param {number} nodeCount Number of sibling nodes to read at this level.
-   * @returns {{ nodes: Node[], newOffset: number }} Parsed nodes and the offset after them.
-   */
-  static fromBuffer(buffer: Uint8Array, currentOffset: number = 0, nodeCount: number): { nodes: Node[], newOffset: number } {
-    const loaded = whole(guard((engine) => engine.loadNodes(view(buffer), currentOffset, nodeCount)))
-    return { nodes: build(loaded.records, makeNode), newOffset: loaded.end }
+  /** Mistakes found in the input. Reading them does not build `root`. */
+  get errors(): ErrorLog[] {
+    return this.log ??= [...this.found().map(toLog), ...this.pending]
   }
-}
 
-const makeNode: Parameters<typeof build>[1] = (id, expression, start, end, type, isOptional) =>
-  new Node(id, expression, start, end, '', type, isOptional)
-
-/** Nodes in document order. */
-function flatten(nodes: Node[], list: Node[] = []): Node[] {
-  for (const node of nodes) {
-    list.push(node)
-    if (node.body.length > 0) flatten(node.body, list)
+  /** `true` when the path of the template has a parameter or `*`. Always `false` for a URL. */
+  get isDynamic(): boolean {
+    return this.mode !== 'url' && this.template.isDynamic
   }
-  return list
+
+  /** The syntax tree as plain objects, built on first access. */
+  get root(): Mode extends 'url' ? UrlNode : UrlTemplateNode {
+    this.built ??= guard((engine) => engine.tree(this.input, this.mode, (answer) =>
+      buildRoot(answer.records(), this.input, this.mode === 'url' ? 'Url' : 'UrlTemplate', (text) => engine.unescaped(text))))
+    return this.built as Mode extends 'url' ? UrlNode : UrlTemplateNode
+  }
+
+  /** `root` itself, so that `JSON.stringify` writes the tree. */
+  toJSON(): Mode extends 'url' ? UrlNode : UrlTemplateNode {
+    return this.root
+  }
+
+  /** The nodes as a colored table, for a terminal. */
+  toString(): string {
+    return guard((engine) => engine.table(engine.tree(this.input, this.mode, (answer) => {
+      const { words, from, to } = answer.records()
+      return words.slice(from, to)
+    }), this.input))
+  }
+
+  private found(): ErrorFields[] {
+    return this.mode === 'url'
+      ? guard((engine) => engine.tree(this.input, 'url', (answer) => answer.errors(Section.Errors)))
+      : this.template.errors
+  }
+
+  /** What the compilation answers, which has no nodes. */
+  private get template(): TemplateFacts {
+    return this.facts ??= readTemplate(this.input)
+  }
+
+  /** Adds errors of a later read without parsing the input. */
+  private report(errors: ErrorFields[]): void {
+    (this.log ?? this.pending).push(...errors.map(toLog))
+  }
 }
 
 function view(buffer: Uint8Array): Uint8Array {
   return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
-}
-
-/** @throws {RangeError} When the buffer ended too soon. */
-function whole(loaded: LoadedTree | undefined): LoadedTree {
-  if (loaded === undefined) throw new RangeError('url-ast: the buffer ends before its tree does')
-  return loaded
-}
-
-/**
- * Scannerless parsing: there is no separate lexer; lexing and parsing happen together
- * while the AST is constructed.
- */
-export class AST<const Path extends string> {
-  readonly expressions: Set<number> = new Set()
-  readonly input: Path
-  readonly errors: ErrorLog[] = []
-  readonly nodes: Node[]
-  /** Every node in document order. */
-  readonly flatNodes: Node[]
-  /** `true` when the template has `:var`, `[id]`, `[...slug]`, `[[...slug]]` or `*`. Always `false` for a concrete URL. */
-  readonly isDynamic: boolean
-
-  /**
-   * @param input - Template or URL to parse.
-   * @param options - Parse mode, or nodes that were already parsed.
-   */
-  constructor(input: Path, options?: ASTOptionalOptions) {
-    assertInput(input)
-    this.input = input
-
-    if (options?.nodes) {
-      this.nodes = options.nodes
-      this.flatNodes = flatten(this.nodes)
-      this.isDynamic = options.isDynamic ?? guard((engine) => engine.isDynamic(this.flatNodes))
-    } else {
-      const facts = options?.mode === 'url' ? guard((engine) => engine.tree(input)) : readTemplate(input)
-      this.nodes = build(facts.records, makeNode)
-      this.flatNodes = flatten(this.nodes)
-      this.errors = facts.errors.map((fields) => new ErrorLog(...fields))
-      this.isDynamic = facts.isDynamic
-    }
-    for (const node of this.flatNodes) this.expressions.add(node.expression)
-  }
-
-  /**
-   * Finds a node by numeric index or by matching its string content.
-   */
-  getNode(idOrName: string | number, input?: string): Node | undefined {
-    return this.flatNodes[this.position(idOrName, input)]
-  }
-
-  /**
-   * Returns the nth node that matches the given expression type.
-   */
-  getNodeByType(type: AllValues, position: number = 0): Node | undefined {
-    return this.flatNodes[guard((engine) => engine.kind(this.flatNodes, type, position))]
-  }
-
-  /**
-   * Gets the declared type of the value token that follows a parameter or variable node.
-   */
-  getType(idOrName: string | number, input?: string) {
-    return this.getNode(idOrName, input)?.type
-  }
-
-  /**
-   * Returns the raw substring between a node's start and end offsets.
-   */
-  getContent(node: Node, input: string = this.input): string {
-    return input.slice(node.start, node.end)
-  }
-
-  /**
-   * Returns the raw value substring after a parameter or variable node.
-   */
-  getValue(idOrName: string | number, input?: string): string | undefined {
-    const position = this.position(idOrName, input)
-    if (!this.flatNodes[position]) return undefined
-    const value = this.flatNodes[guard((engine) => engine.value(this.flatNodes, position))]
-    return value && this.getContent(value, input)
-  }
-
-  /**
-   * Returns nodes that belong to the origin layer (Protocol, Hostname, Port).
-   */
-  getOriginNodes(): { protocol?: Node, hostname?: Node, port?: Node } {
-    const { nodes, parts } = this.layers()
-    return { protocol: nodes[parts.protocol], hostname: nodes[parts.hostname], port: nodes[parts.port] }
-  }
-
-  /**
-   * Returns nodes that belong to the path layer (static and dynamic segments).
-   */
-  getPathNodes(): Node[] {
-    const { nodes, parts } = this.layers()
-    return Array.from(parts.path, (index) => nodes[index]!)
-  }
-
-  /**
-   * Returns the query delimiter node (`ParameterDelimiters.Query`, 63) whose `body` holds query parameters.
-   */
-  getQueryNode(): Node | undefined {
-    const { nodes, parts } = this.layers()
-    return nodes[parts.query]
-  }
-
-  /**
-   * Returns the fragment delimiter node (`GeneralDelimiters.Hash`, 35) whose `body` holds the hash payload.
-   */
-  getFragmentNode(): Node | undefined {
-    const { nodes, parts } = this.layers()
-    return nodes[parts.fragment]
-  }
-
-  /**
-   * Prints a formatted node table and colorizes the path segment of the output.
-   */
-  toString(nodes: Node[] = this.nodes, input: string = this.input): string {
-    return guard((engine) => engine.table(flatten(nodes), input))
-  }
-
-  /**
-   * Converts the AST to hierarchical JSON grouped by URL semantic layers.
-   *
-   * Shape:
-   * - `type`: Always `"URLDeclaration"`
-   * - `input`: Original input string
-   * - `origin?`: `{ protocol?, hostname?, port? }` — origin components
-   * - `path?`: `{ body: [...] }` — path segments
-   * - `query?`: `{ body: [...] }` — query parameters
-   * - `fragment?`: `{ body: [...] }` — fragment / hash
-   *
-   * @param {boolean} [humanReadable=false] When `true`, emits string labels for `kind` and `type` instead of numeric codes.
-   *
-   * @example
-   * ```ts
-   * ast.toJSON()             // kind: 251, type: 249
-   * ast.toJSON(true)         // kind: "Path", type: "Number"
-   * ```
-   */
-  toJSON(humanReadable: boolean = false): ASTJSON {
-    return guard((engine) => engine.json(flatten(this.nodes), this.input, true, humanReadable)) as ASTJSON
-  }
-
-  /**
-   * Serializes the AST to a binary buffer.
-   *
-   * Buffer layout:
-   * 1. Root node count (2 bytes, LE): number of root nodes.
-   * 2. URL byte length (4 bytes, LE): UTF-8 byte length of the input string.
-   * 3. Node data (variable): binary payload for each `Node` and its children, written recursively.
-   * 4. URL string (`urlLength` bytes): original input encoded as UTF-8.
-   *
-   * @returns {Uint8Array} Bytes containing the serialized AST.
-   */
-  getBuffer(): Uint8Array {
-    return guard((engine) => engine.save(flatten(this.nodes), this.input, Form.tree))
-  }
-
-  /**
-   * Rebuilds an AST instance from a binary buffer produced by `getBuffer()`.
-   *
-   * @param {Uint8Array} buffer Bytes containing serialized AST data (a Node `Buffer` is also accepted).
-   * @returns {AST<string>} A new AST instance.
-   */
-  static fromBuffer(buffer: Uint8Array): AST<string> {
-    const bytes = view(buffer)
-    return restore(bytes, whole(guard((engine) => engine.load(bytes, Form.tree))))
-  }
-
-  private position(idOrName: string | number, input: string = this.input): number {
-    return typeof idOrName === 'number' ? idOrName : guard((engine) => engine.find(this.flatNodes, input, idOrName))
-  }
-
-  /** The nodes in document order, and which ones each layer of the URL has. */
-  private layers(): { nodes: Node[], parts: TreeParts } {
-    const nodes = flatten(this.nodes)
-    return { nodes, parts: guard((engine) => engine.parts(nodes)) }
-  }
-}
-
-function fromFacts(input: string, { records, errors, isDynamic }: TreeFacts): AST<string> {
-  const ast = new AST(input, { nodes: build(records, makeNode), isDynamic })
-  ast.errors.push(...errors.map((fields) => new ErrorLog(...fields)))
-  return ast
-}
-
-function restore(bytes: Uint8Array, { records, input, isDynamic }: LoadedTree): AST<string> {
-  return new AST(decode(bytes.subarray(...input)), { nodes: build(records, makeNode), isDynamic })
 }
 
 /**
@@ -431,7 +192,7 @@ const STATE = Symbol('state')
 
 class State implements Holder {
   serial = 0
-  ast: AST<string> | undefined
+  ast: AST<string, ParseMode> | undefined
   mode: ParseMode | undefined
   template: Compiled | undefined
   /** Whether the errors of the query are in `errors`. */
@@ -469,7 +230,7 @@ const AnalyzeImpl = class Analyze {
   base?: AnalyzeChain
   readonly [STATE]: State
 
-  constructor(input: string, options?: AnalyzeChain | AnalyzeNewOptions<string>) {
+  constructor(input: string, options?: AnalyzeChain | AnalyzeNewOptions) {
     assertInput(input)
     this.input = input
     const state = this[STATE] = new State()
@@ -477,10 +238,9 @@ const AnalyzeImpl = class Analyze {
       this.base = options as AnalyzeChain
     } else if (options) {
       if (typeof options !== 'object') assertTemplate(options)
-      const { base, ast, mode } = options as AnalyzeNewOptions<string>
+      const { base, mode } = options as AnalyzeNewOptions
       if (base !== undefined) assertTemplate(base)
       this.base = base
-      state.ast = ast
       state.mode = mode
     }
   }
@@ -489,8 +249,13 @@ const AnalyzeImpl = class Analyze {
     return this[STATE].mode ?? (this.base ? 'url' : 'template')
   }
 
-  get ast(): AST<string> {
-    return this[STATE].ast ??= this.mode === 'url' ? new AST(this.input, { mode: 'url' }) : fromFacts(this.input, compile(this).facts)
+  get ast(): AST<string, ParseMode> {
+    const state = this[STATE]
+    if (state.ast) return state.ast
+    const { mode } = this
+    const ast = new AST<string, ParseMode>(this.input, { mode })
+    if (mode === 'template') ast['facts'] = compile(this).facts
+    return state.ast = ast
   }
 
   get errors(): ErrorLog[] {
@@ -505,14 +270,12 @@ const AnalyzeImpl = class Analyze {
   getSearchParams(): AnalyzeSearchParamsResult {
     if (this.base) return this.values(this.base, Want.Search, Section.Search)
     const { pairs, searchErrors } = this.mode === 'url' ? this.query() : compile(this).facts
-    // Before `errors`, which may parse and end the answer that the pairs are in.
-    const params = collect(pairs)
     const state = this[STATE]
     if (searchErrors.length > 0 && !state.isReported) {
       state.isReported = true
-      this.errors.push(...searchErrors.map((fields) => new ErrorLog(...fields)))
+      this.ast['report'](searchErrors)
     }
-    return params
+    return collect(pairs)
   }
 
   getFragment(): AnalyzeFragmentResult {
@@ -544,12 +307,12 @@ const AnalyzeImpl = class Analyze {
     return this.field(Field.Protocol)
   }
 
-  setParser<S extends AnalyzeChain>(base: S): AnalyzeInstance<string, S> {
+  setParser<S extends AnalyzeChain>(base: S): AnalyzeInstance<string, S, ParseMode> {
     assertTemplate(base)
     const mode = this.mode
     this.base = base
     if (this.mode !== mode) this[STATE].ast = undefined
-    return this as unknown as AnalyzeInstance<string, S>
+    return this as unknown as AnalyzeInstance<string, S, ParseMode>
   }
 
   hasErrors(errors: ErrorLog[] = this.errors): boolean {
@@ -561,16 +324,14 @@ const AnalyzeImpl = class Analyze {
   }
 
   /**
-   * Serializes the Analyze instance (its AST, mode and optional base).
+   * Serializes the text, the mode and the optional base. The tree is not saved: the text says everything.
    *
-   * Layout: `u32 astLength`, AST data, `u8 flags` (1: has a base, 2: explicit URL mode,
-   * 4: explicit template mode), then optional `u32 baseLength` + base data.
+   * Layout: `u32` size of the tree, the tree (`u16` node count, always 0, `u32` text length and the text),
+   * `u8 flags` (1: has a base, 2: explicit URL mode, 4: explicit template mode), then optional `u32 baseLength` + base data.
    */
   getBuffer(): Uint8Array {
-    const { ast, base } = this
-    const { mode } = this[STATE]
-    const baseBytes = base?.getBuffer()
-    return guard((engine) => engine.save(flatten(ast.nodes), ast.input, Form[mode ?? 'unset'], baseBytes))
+    const base = this.base?.getBuffer()
+    return guard((engine) => engine.save(this.input, this[STATE].mode, base))
   }
 
   /** One getter of a request; the others of the same request read the same answer. */
@@ -604,10 +365,10 @@ const AnalyzeImpl = class Analyze {
 
   static fromBuffer(buffer: Uint8Array): AnalyzeChain {
     const bytes = view(buffer)
-    const loaded = whole(guard((engine) => engine.load(bytes, Form.unset)))
-    const base = loaded.base ? Analyze.fromBuffer(bytes.subarray(...loaded.base)) : undefined
-    const ast = restore(bytes, loaded)
-    return new AnalyzeImpl(ast.input, { base, ast, mode: loaded.mode }) as AnalyzeChain
+    const loaded = guard((engine) => engine.load(bytes))
+    if (loaded === undefined) throw new RangeError('url-ast: the buffer ends before its tree does')
+    const base = loaded.base && Analyze.fromBuffer(bytes.subarray(...loaded.base))
+    return new AnalyzeImpl(decode(bytes.subarray(...loaded.input)), { base, mode: loaded.mode }) as AnalyzeChain
   }
 }
 
@@ -649,11 +410,9 @@ const TemplateImpl = class Template extends AnalyzeImpl {
   }
 
   static override fromBuffer(buffer: Uint8Array): AnalyzeChain {
-    const { input, mode, ast } = AnalyzeImpl.fromBuffer(buffer)
+    const { input, mode } = AnalyzeImpl.fromBuffer(buffer)
     if (mode === 'url') throw new TypeError('url-ast: the buffer holds a URL, not a template')
-    const template = new TemplateImpl(input)
-    template[STATE].ast = ast
-    return template as unknown as AnalyzeChain
+    return new TemplateImpl(input) as unknown as AnalyzeChain
   }
 }
 
@@ -691,7 +450,7 @@ export type Template<Path extends string = string> = TemplateInstance<Path>
  * console.log(url.getSearchParams().get('tab')) // posts
  * ```
  */
-export function parseUrl<const Url extends string>(url: Url): AnalyzeInstance<Url, undefined> {
+export function parseUrl<const Url extends string>(url: Url): AnalyzeInstance<Url, undefined, 'url'> {
   return new Analyze(url, { mode: 'url' })
 }
 
@@ -706,7 +465,10 @@ export function parseUrl<const Url extends string>(url: Url): AnalyzeInstance<Ur
  * const ast = parse('/users/[id]')
  * ```
  */
-export function parse<const Path extends string>(input: Path, options?: { mode?: ParseMode }): AST<Path> {
+export function parse<const Path extends string, const Mode extends ParseMode = 'template'>(
+  input: Path,
+  options?: { mode?: Mode }
+): AST<Path, Mode> {
   return new AST(input, options)
 }
 

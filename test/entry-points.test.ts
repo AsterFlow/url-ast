@@ -40,7 +40,7 @@ describe('Entry points', () => {
       try { new url.Analyze('/a').getPathname() } catch (error) { refused = error.message }
       const started = await Promise.all([url.initWasm(${source}), url.initWasm(${source})])
       console.log(JSON.stringify([before, refused, started, url.isWasmAvailable, new url.Analyze('/a').getPathname()]))
-    `)).toEqual([false, 'The url-ast engine is not ready. Call `await initWasm()` before the first parse.', [true, true], true, '/a'])
+    `)).toEqual([false, 'The url-ast engine is not ready. Call `await initWasm()` before the first parse; in a browser, pass it the address of `wasm_bg.wasm`.', [true, true], true, '/a'])
   })
 
   it('asks for initWasm() while the engine is not ready, with the failure at import as the cause', () => {
@@ -52,6 +52,6 @@ describe('Entry points', () => {
       let refused
       try { new url.Analyze('/a').getPathname() } catch (error) { refused = [error.message, error.cause.message] }
       console.log(JSON.stringify([refused, await url.initWasm(), new url.Analyze('/a').getPathname()]))
-    `)).toEqual([['The url-ast engine is not ready. Call `await initWasm()` before the first parse.', 'no synchronous compilation'], true, '/a'])
+    `)).toEqual([['The url-ast engine is not ready. Call `await initWasm()` before the first parse; in a browser, pass it the address of `wasm_bg.wasm`.', 'no synchronous compilation'], true, '/a'])
   })
 })

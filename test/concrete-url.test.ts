@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { Analyze, InternalExpression, parse } from '../src'
+import { Analyze, parse } from '../src'
 
 describe('Concrete URL: path values', () => {
   const template = new Analyze('/u/:id')
@@ -87,7 +87,7 @@ describe('Concrete URL: query and fragment', () => {
   it('reads the fragment as literal text', () => {
     const url = new Analyze('/a#/b/:c?d=1#e', { mode: 'url' })
     expect(url.getFragment()).toBe('/b/:c?d=1#e')
-    expect(url.ast.getFragmentNode()?.body.map((node) => url.ast.getContent(node))).toEqual(['/b/:c?d=1#e'])
+    expect(url.ast.root.fragment?.raw).toBe('/b/:c?d=1#e')
   })
 
   it('agrees with the platform URL on the origin and the query', () => {
@@ -124,7 +124,7 @@ describe('Parse mode', () => {
     expect(request.errors).toHaveLength(1)
     request.setParser(new Analyze('/u/:id'))
     expect(request.errors).toEqual([])
-    expect(request.ast.nodes.map((node) => node.expression)).toEqual([InternalExpression.Path, InternalExpression.Path])
+    expect(request.ast.root.path.segments.flatMap(({ parts }) => parts.map((part) => part.type))).toEqual(['Literal', 'Literal'])
   })
 
   it('is kept by getBuffer and fromBuffer', () => {

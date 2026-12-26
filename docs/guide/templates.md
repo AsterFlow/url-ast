@@ -1,3 +1,7 @@
+---
+description: "How do I describe parameters, optional values, defaults, lists and the rest of a path?"
+---
+
 # Templates
 
 A template describes the path, the query and the fragment of a URL. This page shows how to write each part.

@@ -1,3 +1,7 @@
+---
+description: "Quais tipos de valor existem, o que cada um aceita e o que um valor vazio dá?"
+---
+
 # Tipos e valores padrão
 
 Depois desta página, você consegue escolher o tipo de cada parâmetro e sabe o que acontece com um valor ausente, vazio ou errado.

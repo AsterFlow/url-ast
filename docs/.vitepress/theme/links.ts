@@ -1,4 +1,5 @@
-import type { Branch, Mistake, Part, Reading } from './evaluate'
+import type { BaseNode, PathNode, QueryPairNode } from 'url-ast'
+import type { Mistake, Part, Reading } from './evaluate'
 
 export type Span = [start: number, end: number]
 export type State = 'read' | 'default' | 'absent' | 'refused' | 'blocked'
@@ -25,57 +26,41 @@ export interface Run {
 }
 
 const TINTS = 6
-const DECLARATION = 'ParameterDeclaration'
-const VALUE = 'DefaultValue'
 
-function decode(text: string) {
-	try {
-		return decodeURIComponent(text)
-	} catch {
-		return text
-	}
-}
+const spanOf = ({ start, end }: BaseNode): Span => [start, end]
 
-/** Query items as spans that include the value, when there is one. */
-function items(body: Branch[]): { name: string, span: Span }[] {
-	return body.flatMap((node, index) => {
-		if (node.kind !== DECLARATION) return []
-		const next = body[index + 1]
-		const end = next?.kind === VALUE ? next.span[1] : node.span[1]
-		return [{ name: decode(node.text), span: [node.span[0], end] as Span }]
-	})
-}
+/** The segments that count for the position of a parameter: the library skips the empty ones. */
+const filled = ({ segments }: PathNode) => segments.filter(({ parts }) => parts.length)
 
-function cover(spans: Span[]): Span | undefined {
-	return spans.length ? [Math.min(...spans.map(([start]) => start)), Math.max(...spans.map(([, end]) => end))] : undefined
+function cover(nodes: readonly BaseNode[]): Span | undefined {
+	return nodes.length ? [nodes[0]!.start, nodes.at(-1)!.end] : undefined
 }
 
 /** Pairs each declaration of the template with its text in the URL and its value. */
-export function connect({ names, results, trees }: Reading, template: string): Link[] {
-	const body = (source: 'template' | 'url', part: Part) =>
-		trees.find((tree) => tree.source === source)?.branches.find((branch) => branch.part === part)?.body ?? []
-	const segments = body('url', 'path')
-	const pairs = items(body('url', 'query'))
-	const found: { part: Part, template: Span, url?: Span }[] = [
-		...body('template', 'path').flatMap(({ kind, span }, index) => {
-			if (kind === 'PathSegment') return []
-			const own = kind === 'CatchAllSegment' ? segments.slice(index) : segments.slice(index, index + 1)
-			return [{ part: 'path' as const, template: span, url: cover(own.map((segment) => segment.span)) }]
-		}),
-		...items(body('template', 'query')).map(({ span: [start, end] }, index) => ({
+export function connect({ results, template, url }: Reading): Link[] {
+	const segments = filled(url.path)
+	const pairs: readonly QueryPairNode[] = url.query?.parameters ?? []
+	const found: { part: Part, name: string, template: Span, url?: Span }[] = [
+		...filled(template.path).flatMap(({ parts }, index) => parts.filter((part) => part.type === 'Parameter').map((parameter) => ({
+			part: 'path' as const,
+			name: parameter.name,
+			template: spanOf(parameter),
+			url: cover(segments.slice(index, parameter.catchAll ? undefined : index + 1)),
+		}))),
+		...(template.query?.parameters ?? []).map((parameter) => ({
 			part: 'query' as const,
-			template: [template[start - 1] === '~' ? start - 1 : start, end] as Span,
-			url: cover(pairs.filter(({ name }) => name === names.query[index]).map(({ span }) => span)),
+			name: parameter.name,
+			template: spanOf(parameter),
+			url: cover(pairs.filter(({ name }) => name === parameter.name)),
 		})),
-		...body('template', 'fragment').map(({ span }) => ({
+		...(template.fragment ? [{
 			part: 'fragment' as const,
-			template: span,
-			url: body('url', 'fragment')[0]?.span,
-		})),
+			name: template.fragment.value,
+			template: spanOf(template.fragment),
+			url: url.fragment ? spanOf(url.fragment) : undefined,
+		}] : []),
 	]
-	const seen: Record<Part, number> = { path: 0, query: 0, fragment: 0 }
-	return found.map(({ part, ...spans }, index) => {
-		const name = names[part][seen[part]++] ?? ''
+	return found.filter(({ name }) => name).map(({ part, name, ...spans }, index) => {
 		const result = results.find((entry) => entry.part === part)
 		const value = result?.values.find((entry) => entry.name === name)
 		const refused = result?.refused?.param === name ? result.refused : undefined

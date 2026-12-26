@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
-import type { AST, ErrorLog, Node } from '../api'
+import type { AST, ErrorLog } from '../api'
 import type { ParseMode } from './ast'
 
 /**
@@ -144,8 +144,6 @@ export type ParsePath<S extends string> = {
   fragment:     ParseFragment<S>
 }
 
-export type PathSegment = { nodes: Node[], start: number, end: number }
-
 /** Runtime result of `getParams()` (template: names only; with base: parsed values). */
 export type AnalyzeParamsResult =
   | string[]
@@ -159,20 +157,28 @@ export type AnalyzeSearchParamsResult =
 /** Runtime result of `getFragment()`. */
 export type AnalyzeFragmentResult = string | undefined | Record<string, string>
 
+/**
+ * Mode of an input by its base template: a template without one, a URL with one, and either when
+ * the type does not tell.
+ */
+export type ModeOf<Parser> =
+  undefined extends Parser ? [Parser] extends [undefined] ? 'template' : ParseMode : 'url'
+
 export type AnalyzeInstance<
   Path extends string = string,
   Parser = undefined,
+  Mode extends ParseMode = ModeOf<Parser>,
 > = {
   readonly input: Path
   /**
    * How `input` is read: the mode given to the constructor, or `'url'` when there is
    * a base template, or `'template'`.
    */
-  readonly mode: ParseMode
-  /** Mistakes found in the input. Parses the input on first access. */
+  readonly mode: Mode
+  /** Mistakes found in the input. Parses the input on first access, without building the tree. */
   readonly errors: ErrorLog[]
-  /** Node tree of the input, built on first access. */
-  readonly ast: AST<Path>
+  /** Syntax tree of the input. Its `root` is built on first access. */
+  readonly ast: AST<Path, Mode>
   base?: Parser | undefined
 
   /**
@@ -184,15 +190,12 @@ export type AnalyzeInstance<
    * and without a default has no value (`E_MISSING_PARAM`).
    * @example
    * ```ts
-   * const analyzer = new Analyze('http://localhost:3000/:a/:b')
-   * console.log(analyzer.getParams()) // ['a','b']
-   * 
-   * const template = new Analyze('/user/:id.number')
-   * const instance = new Analyze('/user/123', template)
-   * console.log(instance.getParams()) // { id: 123 }
+   * const template = new Template('/users/:id.number')
+   * template.getParams() // ['id']
+   * template.parse('/users/42').getParams() // { id: 42 }
    * ```
    */
-  getParams(): Parser extends AnalyzeInstance<infer T extends string>
+  getParams(): Parser extends AnalyzeInstance<infer T extends string, undefined, ParseMode>
     ? ParsePath<T>['params']
     : Parser extends undefined
       ? string[]
@@ -207,16 +210,13 @@ export type AnalyzeInstance<
    * and without a default is missing (`E_MISSING_PARAM`).
    * @example
    * ```ts
-   * const analyzer = new Analyze('?a=1&a=2&b=xyz')
-   * console.log(analyzer.getSearchParams().get('a')) // ['1','2']
-   * console.log(analyzer.getSearchParams().get('b')) // 'xyz'
-   * 
-   * const template = new Analyze('?id.number&active.boolean')
-   * const instance = new Analyze('?id=99&active=true', template)
-   * console.log(instance.getSearchParams()) // { id: 99, active: true }
+   * const template = new Template('/users?page.number=1&~active.boolean')
+   * template.parse('/users?active=true').getSearchParams() // { active: true, page: 1 }
+   *
+   * parseUrl('/users?tag=a&tag=b').getSearchParams().get('tag') // ['a', 'b']
    * ```
    */
-  getSearchParams(): Parser extends AnalyzeInstance<infer T extends string>
+  getSearchParams(): Parser extends AnalyzeInstance<infer T extends string, undefined, ParseMode>
     ? ParsePath<T>['searchParams']
     : Parser extends undefined
       ? Map<string, string | string[]>
@@ -235,30 +235,26 @@ export type AnalyzeInstance<
    *
    * @example
    * ```ts
-   * const analyzer = new Analyze('http://localhost:3000/page#section1')
-   * console.log(analyzer.getFragment()) // 'section1'
-   * 
-   * const template = new Analyze('/page#sectionKey')
-   * const instance = new Analyze('/page#actualValue', template)
-   * console.log(instance.getFragment()) // { sectionKey: 'actualValue' }
+   * new Template('/page#section').parse('/page#intro').getFragment() // { section: 'intro' }
+   * parseUrl('/page#intro').getFragment() // 'intro'
    * ```
    */
-  getFragment(): Parser extends AnalyzeInstance<infer T extends string>
+  getFragment(): Parser extends AnalyzeInstance<infer T extends string, undefined, ParseMode>
     ? ParsePath<T>['fragment']
     : Parser extends undefined
       ? string | undefined
       : AnalyzeFragmentResult
 
   /**
-   * Path values as text, without casts, or `{}` when the path does not match the template. `getParams()`
+   * Path values as text, without casts, or `{}` when the path does not match the template (or has no parameter). `getParams()`
    * does not compare the static segments.
    *
    * @returns {Record<string, string | string[]>} An object mapping parameter names to their extracted values.
    * @example
    * ```ts
-   * const template = new Analyze('/users/[id]')
-   * const instance = new Analyze('/users/abc-987', template)
-   * console.log(instance.getStaticProps()) // { id: 'abc-987' }
+   * const template = new Template('/users/:id')
+   * template.parse('/users/42').getStaticProps() // { id: '42' }
+   * template.parse('/posts/42').getStaticProps() // {}
    * ```
    */
   getStaticProps(): Record<string, string | string[]>
@@ -270,8 +266,8 @@ export type AnalyzeInstance<
    * @returns {string} The pathname.
    * @example
    * ```ts
-   * const analyzer = new Analyze('http://localhost:3000/users/:userId/profile')
-   * console.log(analyzer.getPathname()) // '/users/:userId/profile'
+   * new Template('/users/:id.number').getPathname() // '/users/:id'
+   * parseUrl('https://example.com/users/42?page=2').getPathname() // '/users/42'
    * ```
    */
   getPathname(): string
@@ -282,8 +278,7 @@ export type AnalyzeInstance<
    * @returns {string | undefined} The port string, or undefined if none.
    * @example
    * ```ts
-   * const analyzer = new Analyze('http://localhost:8080')
-   * console.log(analyzer.getPort()) // '8080'
+   * parseUrl('http://localhost:8080/').getPort() // '8080'
    * ```
    */
   getPort(): string | undefined
@@ -294,8 +289,7 @@ export type AnalyzeInstance<
    * @returns {string | undefined} The hostname, or undefined if not found.
    * @example
    * ```ts
-   * const analyzer = new Analyze('https://example.com/path')
-   * console.log(analyzer.getHostname()) // 'example.com'
+   * parseUrl('https://user:pass@example.com/path').getHostname() // 'example.com'
    * ```
    */
   getHostname(): string | undefined
@@ -306,8 +300,7 @@ export type AnalyzeInstance<
    * @returns {string | undefined} The protocol, or undefined if not found.
    * @example
    * ```ts
-   * const analyzer = new Analyze('https://site.org')
-   * console.log(analyzer.getProtocol()) // 'https'
+   * parseUrl('https://example.com/').getProtocol() // 'https'
    * ```
    */
   getProtocol(): string | undefined
@@ -317,7 +310,7 @@ export type AnalyzeInstance<
    * is read as a concrete URL, unless the constructor received an explicit `mode`.
    *
    * @param {S} base - The template Analyze instance to use as base.
-   * @returns {AnalyzeInstance<Path, S>} This instance with the new parser type.
+   * @returns {AnalyzeInstance<Path, S, ParseMode>} This instance with the new parser type.
    * @example
    * ```ts
    * const template = new Analyze('/user/:id.number')
@@ -325,7 +318,7 @@ export type AnalyzeInstance<
    * console.log(instance.getParams()) // { id: 123 }
    * ```
    */
-  setParser<S extends AnalyzeInstance<string>>(base: S): AnalyzeInstance<Path, S>
+  setParser<S extends AnalyzeInstance<string, undefined, ParseMode>>(base: S): AnalyzeInstance<Path, S, ParseMode>
 
   /**
    * Checks if any errors were found during parsing.
@@ -344,14 +337,17 @@ export type AnalyzeInstance<
   formatErrors(errors?: ErrorLog[]): string
 
   /**
-   * Serializes the Analyze instance into a binary Buffer, including its AST and base parser.
+   * Saves the text, the mode and the base parser as bytes. The tree and the errors are not in them,
+   * because loading reads the text again.
    *
    * Buffer Structure:
-   * 1. AST Length (4 bytes, LE): Byte size of the serialized AST.
-   * 2. AST Data (variable): Binary AST data (generated by AST.getBuffer()).
-   * 3. Flags (1 byte): 1 if a base parser exists, plus 2 or 4 for an explicit URL or template mode.
-   * 4. Base Length (optional, 4 bytes, LE): Byte size of the serialized base parser.
-   * 5. Base Data (optional, variable): Recursively serialized base parser data.
+   * 1. Tree length (4 bytes, LE): bytes of items 2 to 4.
+   * 2. Node count (2 bytes, LE): always 0. Version 5 wrote its nodes after item 3.
+   * 3. Text length (4 bytes, LE).
+   * 4. Text (variable): the input as UTF-8.
+   * 5. Flags (1 byte): 1 if a base parser exists, plus 2 or 4 for an explicit URL or template mode.
+   * 6. Base length (optional, 4 bytes, LE): bytes of the saved base parser.
+   * 7. Base (optional, variable): the base parser, saved in the same way.
    *
    * @returns {Uint8Array} Bytes containing the serialized data.
    */
@@ -368,11 +364,9 @@ export type AnalyzeChain = Omit<AnalyzeInstance<string, unknown>, 'base'> & {
   base?: AnalyzeChain | undefined
 }
 
-export type AnalyzeNewOptions<P extends string = string> = {
+export type AnalyzeNewOptions = {
   /** Template used to extract and cast the values of `input`. */
   base?: AnalyzeChain | undefined
-  /** AST of `input`, when it was already parsed. */
-  ast?: AST<P>
   /** How `input` is read. Default: `'url'` with a base, `'template'` without one. */
   mode?: ParseMode
 }
@@ -400,6 +394,7 @@ export interface TemplateConstructor {
    * Loads a template saved with `getBuffer()`.
    *
    * @throws {TypeError} When the buffer holds a URL.
+   * @throws {RangeError} When the buffer ends too soon.
    */
   fromBuffer(buffer: Uint8Array): TemplateInstance
 }
@@ -407,8 +402,8 @@ export interface TemplateConstructor {
 export interface AnalyzeConstructor {
   new <const P extends string>(input: P): AnalyzeInstance<P, undefined>
   new <const P extends string, const B extends AnalyzeChain>(input: P, base: B): AnalyzeInstance<P, B>
-  new <const P extends string>(input: P, options: { mode: ParseMode, base?: undefined }): AnalyzeInstance<P, undefined>
-  new <const P extends string>(input: P, options: AnalyzeNewOptions<P>): AnalyzeInstance<P, unknown>
+  new <const P extends string, const Mode extends ParseMode>(input: P, options: { mode: Mode, base?: undefined }): AnalyzeInstance<P, undefined, Mode>
+  new <const P extends string>(input: P, options: AnalyzeNewOptions): AnalyzeInstance<P, unknown>
 
   /**
    * Factory method to create an Analyze instance with full type inference.
@@ -423,11 +418,11 @@ export interface AnalyzeConstructor {
   /**
    * Reconstructs an Analyze instance from a binary Buffer.
    *
-   * Decodes the AST first, checks for a base parser flag, and if present,
-   * reconstructs the base parser recursively before instantiating Analyze.
+   * Reads the text, the mode and the base parser, if there is one. Buffers of version 5 load too.
    *
    * @param {Uint8Array} buffer The bytes containing serialized data (a Node `Buffer` is also accepted).
    * @returns {AnalyzeChain} A reconstructed Analyze instance.
+   * @throws {RangeError} When the buffer ends too soon.
    */
   fromBuffer(buffer: Uint8Array): AnalyzeChain
 }

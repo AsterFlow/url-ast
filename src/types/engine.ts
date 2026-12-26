@@ -23,18 +23,9 @@ export interface EngineExports {
   ua_request: Call
   ua_read: Call
   ua_tree: Call
-  ua_dynamic: Call
-  ua_find: Call
-  ua_kind: Call
-  ua_value: Call
-  ua_parts: Call
-  ua_default: Call
-  ua_json: Call
-  ua_label: Call
-  ua_word: Call
+  ua_decode: Call
   ua_save: Call
   ua_load: Call
-  ua_load_nodes: Call
   ua_table: Call
   ua_errors: Call
 }
@@ -47,19 +38,23 @@ export type ErrorFields = [code: string, message: string, start: number, end: nu
 /** Records of search parameters, and the texts that they point into. */
 export interface Pairs {
   words: Int32Array
+  from: number
+  to: number
   input: string
   text: string
 }
 
-/** Node records with what else a parse answers. */
-export interface TreeFacts {
-  records: Int32Array
-  errors: ErrorFields[]
-  isDynamic: boolean
+/** Records of nodes: four words each, from the word `from` to the word `to`. */
+export interface Records {
+  words: Int32Array
+  from: number
+  to: number
 }
 
 /** What the engine answers about a template without a URL. */
-export interface TemplateFacts extends TreeFacts {
+export interface TemplateFacts {
+  errors: ErrorFields[]
+  isDynamic: boolean
   fields: (string | undefined)[]
   names: string[]
   params: string[]
@@ -82,22 +77,9 @@ export interface Holder {
   serial: number
 }
 
-/** Indices into the nodes given (-1: none). */
-export interface TreeParts {
-  protocol: number
-  hostname: number
-  port: number
-  query: number
-  fragment: number
-  path: Int32Array
-}
-
 /** A buffer read back. Positions are bytes of that buffer. */
-export interface LoadedTree {
-  records: Int32Array
-  isDynamic: boolean
+export interface LoadedBuffer {
   input: [from: number, to: number]
   mode: ParseMode | undefined
   base: [from: number, to: number] | undefined
-  end: number
 }

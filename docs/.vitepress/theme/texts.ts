@@ -26,6 +26,7 @@ export interface Texts {
 	tree: string
 	trees: Record<Source, string>
 	optional: string
+	catchAll: string
 	codes: string
 }
 
@@ -68,6 +69,7 @@ export const english: Texts = {
 	tree: 'See the tree',
 	trees: { template: 'Tree of the template', url: 'Tree of the URL' },
 	optional: 'optional',
+	catchAll: 'catch-all',
 	codes: '/reference/codes',
 }
 
@@ -102,5 +104,6 @@ export const portuguese: Texts = {
 	tree: 'Ver a árvore',
 	trees: { template: 'Árvore do template', url: 'Árvore da URL' },
 	optional: 'opcional',
+	catchAll: 'catch-all',
 	codes: '/pt-BR/reference/codes',
 }

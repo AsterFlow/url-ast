@@ -1,4 +1,5 @@
 ---
+description: "What does every form of a template mean, with a URL and its result?"
 outline: [2, 3]
 ---
 
@@ -85,7 +86,10 @@ These characters are refused in static text:
 | --- | --- |
 | `:` `[` | they start a parameter, which needs its own segment |
 | `&` `;` | they belong to the query |
+| `~`, at the start of a segment | it makes a parameter optional, as in `:~id` |
 | `//` | there is an empty segment between the two slashes |
+
+To write one of these characters as text, encode it: `%3A` for `:`, `%5B` for `[`, and `%7E` for a `~` at the start of a segment. `/a%3Ab/:id` describes the path `/a:b/42`.
 
 ### Required parameter: `:name` or `[name]` {#required}
 
@@ -115,6 +119,8 @@ Parameters are filled by position, from left to right. In the next table, the on
 | Template | URL | Result |
 | --- | --- | --- |
 | `/:~a/:b` | `/1` | `E_MISSING_PARAM` |
+
+Only a parameter can be optional, in the path or in the [query](#query). Fixed text cannot: `/~v1/users/:id` is a mistake, listed in `template.errors`. For a prefix that may be absent, use two templates, `/v1/users/:id` and `/users/:id`, and register both paths in the router.
 
 ### Type: `:name.type` or `[name.type]` {#path-type}
 

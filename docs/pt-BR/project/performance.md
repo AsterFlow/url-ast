@@ -1,3 +1,7 @@
+---
+description: "Qual a velocidade em relação a outras bibliotecas, e onde outra é mais rápida?"
+---
+
 <script setup>
 import Results from '../../data/results.vue'
 </script>
@@ -60,7 +64,7 @@ As bibliotecas nem sempre fazem o mesmo trabalho, então leia estes casos com cu
 
 ## Onde o url-ast perde {#where-url-ast-loses}
 
-Outras bibliotecas são mais rápidas em duas tarefas. Para dividir uma URL inteira em partes, use `new URL()`. Para ler só a query, como texto, o `fast-querystring` leva menos tempo.
+Outras bibliotecas são mais rápidas em duas tarefas. Para dividir uma URL inteira em partes, use `new URL()`. Para ler só a query, como texto, o `fast-querystring` leva menos tempo no Bun.
 
 A tabela mostra todos os casos em que outra biblioteca foi mais rápida.
 

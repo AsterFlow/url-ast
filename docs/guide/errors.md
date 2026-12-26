@@ -1,3 +1,7 @@
+---
+description: "How do I find a mistake in a template and handle a refused URL?"
+---
+
 # Errors
 
 After this page you can catch the error of a bad URL and find the mistakes in your own templates.

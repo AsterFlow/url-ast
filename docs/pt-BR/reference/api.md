@@ -1,4 +1,5 @@
 ---
+description: "O que cada classe, método e função retorna e lança?"
 outline: [2, 3]
 ---
 
@@ -182,7 +183,9 @@ const template = Template.fromBuffer(saved)
 console.log(template.parse('/users/42').getParams()) // { id: 42 }
 ```
 
-A lista de erros não é salva. O TypeScript não conhece os tipos dos valores de um template carregado.
+Os bytes guardam só o texto, que é lido de novo ao carregar. Por isso, um template carregado tem os mesmos `errors` e a mesma árvore. Bytes salvos pela versão 5 também carregam, e bytes cortados lançam um `RangeError`.
+
+O TypeScript não conhece os tipos dos valores de um template carregado.
 
 ### Outros membros {#members}
 
@@ -310,95 +313,95 @@ console.log(params.id, search.page) // 42 2
 
 A árvore sintática é um template ou uma URL dividida em partes. Cada parte é um nó, e um nó pode ter outros nós dentro dele. Ela serve para ferramentas que trabalham com templates, como um editor ou um linter; para ler valores, você não precisa dela.
 
-`parse()` retorna a árvore de um texto, lido como template. Para ler o texto como URL, passe `{ mode: 'url' }` como segundo argumento.
+Templates e URLs têm a árvore no campo `ast`:
 
 ```ts
-import { parse } from 'url-ast'
+import { Template } from 'url-ast'
 
-const tree = parse('/users/:id.number?page.number=1#top')
+const template = new Template('/users/:id.number?~tab=posts')
+const url = template.parse('/users/42?tab=info')
 
-for (const node of tree.getPathNodes()) console.log(tree.getContent(node))
-// users
-// :id.number
+console.log(template.ast.root.path.segments.length) // 2
+console.log(template.ast.root.query?.parameters[0]?.name) // tab
+console.log(url.ast.root.query?.parameters[0]?.value?.value) // info
 ```
 
-Os resultados das tabelas abaixo são deste `tree`. Um template e uma URL têm a mesma árvore no campo `ast`.
+Os nós são objetos simples no estilo ESTree, o formato das árvores sintáticas de JavaScript, com os nomes da norma de URLs, a RFC 3986. Por isso, o protocolo é `scheme` e o hostname é `host`.
+
+`parse(text)` retorna o mesmo `ast` sem um `Template`. Para ler o texto como URL, passe `{ mode: 'url' }` como segundo argumento.
 
 ### Campos {#ast-fields}
 
-| Campo | Conteúdo | Resultado |
-| --- | --- | --- |
-| `input` | o texto | `"/users/:id.number?page.number=1#top"` |
-| `isDynamic` | se o caminho tem um parâmetro ou `*`; sempre `false` para uma URL | `true` |
-| `errors` | os erros do texto | `[]` |
-| `nodes` | os nós de fora | 4 nós |
-| `flatNodes` | todos os nós, na ordem do texto | 8 nós |
-
-### Categorias de nó {#node-kinds}
-
-A categoria diz que parte do texto um nó é. Cada uma é um número com um nome, e você importa os nomes de `url-ast`:
-
-| Nome | Parte do texto |
+| Campo | Conteúdo |
 | --- | --- |
-| `InternalExpression.Path` | texto fixo do caminho |
-| `InternalExpression.Dynamic` | um parâmetro do caminho |
-| `InternalExpression.DynamicCatchAll` | `[...name]` |
-| `InternalExpression.DynamicOptionalCatchAll` | `[[...name]]` |
-| `InternalExpression.Wildcard` | `*` |
-| `InternalExpression.Parameter` | um parâmetro da query |
-| `InternalExpression.Fragment` | o nome do fragmento |
-| `ParameterDelimiters.Query` | a query inteira |
-| `GeneralDelimiters.Hash` | o fragmento inteiro |
-| `InternalExpression.Variable` | o nome e o tipo dentro de um parâmetro |
-| `InternalExpression.Type` | um tipo |
-| `InternalExpression.Default` | um valor padrão |
-| `OriginExpression.Protocol` | o protocolo |
-| `OriginExpression.Hostname` | o host |
-| `OriginExpression.Port` | a porta |
+| `input` | o texto |
+| `errors` | os erros do texto |
+| `isDynamic` | se o caminho tem um parâmetro ou `*`; sempre `false` para uma URL |
+| `root` | o primeiro nó, que contém todos os outros |
+
+A árvore é montada quando você lê `root`. Ler `errors` ou `isDynamic` não monta a árvore.
+
+### Tipos de nó {#node-kinds}
+
+Todo nó tem um `type`, um `start` e um `end`. `input.slice(node.start, node.end)` é o texto do nó.
+
+| `type` | Parte do texto | Outros campos |
+| --- | --- | --- |
+| `UrlTemplate` | um template inteiro | `raw`, `scheme`, `authority`, `path`, `query`, `fragment` |
+| `Url` | uma URL inteira | os mesmos |
+| `Authority` | o endereço, como `example.com:8443` | `userinfo`, `host`, `port` |
+| `Path` | o caminho | `segments` |
+| `PathSegment` | o texto entre duas `/` | `parts` |
+| `Query` | o texto depois de `?` | `parameters` |
+| `Parameter` | um parâmetro de um template, no caminho ou na query | `name`, `optional`, `catchAll`, `typeAnnotation`, `default` |
+| `QueryPair` | um par da query de uma URL, como `tab=info` | `name`, `value` |
+| `TypeAnnotation` | o tipo de um parâmetro | `name`, `members` |
+| `Wildcard` | `*` no caminho | nenhum |
+| `Literal` | qualquer outro texto | `value`, `raw` |
+| `Invalid` | uma parte com erro, explicado em `errors` | `raw` |
+
+`optional` é `true` só quando o template marca o parâmetro com `~` ou `[[ ]]`. Um parâmetro com valor padrão tem esse valor em `default`.
+
+`null` quer dizer que a parte não foi escrita, e um texto ou uma lista vazia, que ela está vazia: `/a` tem `query: null`, e `/a?` tem uma `query` sem parâmetros.
+
+Em um `Literal`, `raw` é o texto como foi escrito e `value` é o texto sem escapes: `a%20b` tem o `value` `"a b"`. O endereço e os valores de um `enum` mantêm os escapes em `value`. O `userinfo` pode conter uma senha, então não o grave em um log.
+
+Cada nó tem um tipo do TypeScript com o sufixo `Node`, como `ParameterNode`. `ASTNode` é qualquer um deles, e `NodeOf<'Parameter'>` é o nó de um `type`.
 
 ### Encontrar um nó {#ast-find}
 
-O resultado é `undefined` quando nada é encontrado.
-
-| Método | Encontra | Exemplo | Resultado |
-| --- | --- | --- | --- |
-| `getPathNodes()` | os nós do caminho | `tree.getPathNodes().length` | `2` |
-| `getQueryNode()` | o nó da query inteira | `tree.getQueryNode()?.body.length` | `2` |
-| `getFragmentNode()` | o nó do fragmento | `tree.getFragmentNode()?.start` | `31` |
-| `getOriginNodes()` | o protocolo, o host e a porta | `tree.getOriginNodes().hostname` | `undefined` |
-| `getNode(text)` | o nó com exatamente este texto, incluindo o tipo | `tree.getNode('id.number')?.start` | `8` |
-| `getNodeByType(kind)` | o primeiro nó de uma [categoria](#node-kinds) | `tree.getNodeByType(InternalExpression.Parameter)?.start` | `18` |
-| `getContent(node)` | o texto de um nó | `tree.getContent(tree.nodes[0])` | `"users"` |
-
-### Campos de um nó {#node}
+`walk(node, enter)` visita um nó e tudo o que há dentro dele, na ordem do texto. Confira o `type` para encontrar o que você quer.
 
 ```ts
-import { InternalExpression, parse } from 'url-ast'
+import { Template, walk } from 'url-ast'
 
-const node = parse('/users/:~id').getNodeByType(InternalExpression.Dynamic)
-console.log(node?.start, node?.end, node?.optional) // 7 11 true
+const template = new Template('/users/:id.number/posts/:post')
+
+walk(template.ast.root, (node) => {
+	if (node.type === 'Parameter') console.log(node.name, node.start, node.end)
+})
+// id 7 17
+// post 24 29
 ```
 
-| Campo | Conteúdo |
-| --- | --- |
-| `expression` | a [categoria](#node-kinds) do nó |
-| `start` | posição do primeiro caractere dele no texto |
-| `end` | posição depois do último caractere dele |
-| `type` | o tipo declarado, como `ContentTypes.Number`, ou `0`; em um parâmetro do caminho, leia-o no nó `InternalExpression.Variable` do `body` |
-| `optional` | `true` para um parâmetro opcional |
-| `body` | os nós dentro dele |
+Quando `enter` retorna `false`, `walk` pula o que há dentro daquele nó. O segundo argumento de `enter` é o nó pai.
+
+`visitorKeys` lista os campos de cada `type` que guardam outros nós, para ferramentas que percorrem a árvore por conta própria.
+
+```ts
+import { visitorKeys } from 'url-ast'
+
+console.log(visitorKeys.Parameter) // [ "typeAnnotation", "default" ]
+```
 
 ### Imprimir a árvore {#ast-tojson}
 
-`toJSON()` retorna a árvore como um objeto simples, agrupada por origem, caminho, query e fragmento. Passe `true` para receber as categorias como texto.
-
-Os tipos do resultado são `ASTJSON` e, para cada nó, `NodeJSON`.
-
-`toString()` retorna uma tabela colorida para um terminal.
+`toJSON()` retorna `root`, e por isso `JSON.stringify()` escreve a árvore inteira. `toString()` retorna uma tabela colorida para um terminal.
 
 ```ts
-import { parse } from 'url-ast'
+import { Template } from 'url-ast'
 
-const tree = parse('/users/:id.number')
-console.log(tree.toJSON(true).path?.body.map((node) => node.kind)) // [ "PathSegment", "DynamicSegment" ]
+const template = new Template('/*')
+console.log(JSON.stringify(template.ast.root.path))
+// {"type":"Path","start":0,"end":2,"segments":[{"type":"PathSegment","start":1,"end":2,"parts":[{"type":"Wildcard","start":1,"end":2}]}]}
 ```

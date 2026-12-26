@@ -3,14 +3,15 @@ import * as published from 'url-ast-v5'
 import * as current from '../src/index'
 
 /*
- * Compares the public API with url-ast@5.0.0. Only nine defects of 5.0.0 may differ, and none of them is just
- * tolerated: `Oracle` rewrites a template or a URL that shows a defect into one that 5.0.0 reads correctly, so every
- * read has one exact expected value. The rewrite uses private characters, which `unseal` turns back.
+ * Compares the values and the errors with url-ast@5.0.0, whose syntax tree version 6 replaced. Only nine defects of
+ * 5.0.0 may differ, and none of them is just tolerated: `Oracle` rewrites a template or a URL that shows a defect into
+ * one that 5.0.0 reads correctly, so every read has one exact expected value. The rewrite uses private characters, which
+ * `unseal` turns back.
  */
 
 type Library = typeof current
 type Mode = 'template' | 'url'
-type Tree = current.AST<string>
+type Tree = published.AST<string>
 type Log = current.ErrorLog
 const previous = published as unknown as Library
 
@@ -157,7 +158,7 @@ function attemptSealed(read: () => unknown, back: (position: number) => number):
 
 // ------------------------------------------------------------------------------------------------ oracle
 
-const { InternalExpression, OriginExpression, ContentTypes, GeneralDelimiters } = previous
+const { InternalExpression, OriginExpression, ContentTypes, GeneralDelimiters } = published
 const LISTED: number[] = [InternalExpression.Parameter, InternalExpression.Type, InternalExpression.Default]
 const DYNAMIC: number[] = [InternalExpression.Dynamic, InternalExpression.DynamicCatchAll, InternalExpression.DynamicOptionalCatchAll]
 
@@ -192,6 +193,22 @@ function listItems(text: string, from: number, to: number): Span[] {
 	return items
 }
 
+/** `a&b` without a `?` before it. It has nodes only for its names, types and defaults. */
+function isList(text: string, tree: Tree): boolean {
+	const first = tree.nodes[0]
+	return text !== '' && !'/?#~'.includes(text[0]!) && (first === undefined || first === tree.getQueryNode() || first.expression === GeneralDelimiters.Hash || LISTED.includes(first.expression))
+}
+
+/** Where 5.0.0 drops a `~`: no node covers it. */
+function droppedTildes(text: string): number[] {
+	if (!text.includes('~')) return []
+	const tree = new published.AST(text)
+	if (isList(text, tree)) return []
+	const nodes = tree.flatNodes
+	const end = tree.getQueryNode()?.start ?? nodes.find((node) => node.expression === GeneralDelimiters.Hash)?.start ?? text.length
+	return [...text.matchAll(/~/g)].map((match) => match.index).filter((index) => index < end && !nodes.some((node) => index >= node.start && index < node.end))
+}
+
 interface Name extends Span { raw: string }
 
 class Oracle {
@@ -207,19 +224,20 @@ class Oracle {
 	readonly errors: Log[]
 	/** Declarations that must have an error. 5.0.0 reports only some of them. */
 	readonly invalid: Span[] = []
+	private readonly tildes: Span[] = []
 	/** Names with an escape, decoded, and how `values` writes them. */
 	private readonly escaped = new Map<string, string>()
 
 	constructor(readonly source: string) {
 		const sealed = sealBom(source)
 		if (sealed !== source) this.defects.add(2)
-		this.plain = this.hideParentheses(sealed)
-		const parsed = new previous.AST(this.plain)
-		this.tree = new previous.AST(source, { nodes: parsed.nodes, isDynamic: parsed.isDynamic })
+		this.plain = this.keepTildes(this.hideParentheses(sealed))
+		const parsed = new published.AST(this.plain)
+		this.tree = new published.AST(source, { nodes: parsed.nodes, isDynamic: parsed.isDynamic })
 		const refused = parsed.errors.filter((error) => this.isHidden(error))
 		const query = this.tree.getQueryNode()
 		const items = query ? listItems(this.plain, query.start + 1, query.end) : []
-		const leading = this.isList(query) ? listItems(this.plain, 0, query?.start ?? find(this.plain, 0, '?#')) : []
+		const leading = isList(this.plain, this.tree) ? listItems(this.plain, 0, query?.start ?? find(this.plain, 0, '?#')) : []
 		// A list without `?` is not read as a query, and an edit could give it another meaning.
 		const nameless = items.filter((item) => !this.tree.flatNodes.some((node) => node.expression === InternalExpression.Parameter && node.start >= item.start && node.start < item.end))
 			.map((item) => ({ ...item, text: '&'.repeat(item.end - item.start) }))
@@ -255,9 +273,9 @@ class Oracle {
 		if (closings.length > 0) this.defects.add(8)
 
 		const statics = refused.map((error) => this.makeStatic(error))
-		this.values = rewrite(this.plain, [...this.nameEdits(names), ...defaults, ...closings, ...nameless, ...statics]).text
+		this.values = rewrite(this.plain, [...this.nameEdits(names), ...defaults, ...closings, ...nameless, ...statics, ...this.tildes.map((span) => ({ ...span, text: '%7E' }))]).text
 		this.errors = this.readErrors(parsed.errors.filter((error) => !refused.includes(error)), defaults)
-		this.invalid.push(...refused, ...this.findInvalid([...leading, ...items]))
+		this.invalid.push(...refused, ...this.tildes, ...this.findInvalid([...leading, ...items]))
 
 		const joined = rewrite(this.plain, [...hidden, ...nameless]).text
 		const hash = find(joined, 0, '#')
@@ -285,15 +303,9 @@ class Oracle {
 		return rewrite(url, edits)
 	}
 
-	/** `a&b` without a `?` before it. It has nodes only for its names, types and defaults. */
-	private isList(query?: current.Node): boolean {
-		const first = this.tree.nodes[0]
-		return this.plain !== '' && !'/?#~'.includes(this.plain[0]!) && (first === undefined || first === query || first.expression === GeneralDelimiters.Hash || LISTED.includes(first.expression))
-	}
-
 	private hideParentheses(text: string): string {
 		let output = text
-		for (const node of new previous.AST(text).nodes) {
+		for (const node of new published.AST(text).nodes) {
 			const variable = node.body[0]
 			if (!DYNAMIC.includes(node.expression) || text[node.start] !== '[' || variable?.expression !== InternalExpression.Variable) continue
 			const end = find(text, variable.start, '.=', variable.end)
@@ -302,6 +314,13 @@ class Oracle {
 		}
 		if (output !== text) this.defects.add(9)
 		return output
+	}
+
+	/** 5.0.0 drops a `~` at the start of a static segment. It is text, with an error. */
+	private keepTildes(text: string): string {
+		this.tildes.push(...droppedTildes(text).map((start) => ({ start, end: start + 1 })))
+		if (this.tildes.length > 0) this.defects.add(9)
+		return rewrite(text, this.tildes.map((span) => ({ ...span, text: seal('~', /~/) }))).text
 	}
 
 	private isHidden(error: Log): boolean {
@@ -329,7 +348,7 @@ class Oracle {
 	}
 
 	/** A decoded default that 5.0.0 still reads as one default. */
-	private sealDefault(raw: string, node: current.Node): string {
+	private sealDefault(raw: string, node: published.Node): string {
 		const parent = this.tree.nodes.find((item) => item.body.includes(node))
 		// A raw delimiter stays, and so does its error.
 		const text = raw.replace(/(?:%[\da-f]{2})+/gi, (run) => seal(decode(run)!, /[/?:#&;[\]*\0]/g))
@@ -362,7 +381,7 @@ class Oracle {
 		if (defaults.length === 0) return opened
 		const { text, back } = rewrite(this.plain, defaults)
 		const kept = opened.filter((error) => !error.code.startsWith('E_CAST_'))
-		return new previous.AST(text).errors.filter((error) => !this.isHidden(unsealSpan(error, back))).map((error) => {
+		return new published.AST(text).errors.filter((error) => !this.isHidden(unsealSpan(error, back))).map((error) => {
 			const decoded = unseal(error, back) as Log
 			return decoded.code.startsWith('E_CAST_') ? decoded : kept.shift() ?? decoded
 		})
@@ -456,31 +475,14 @@ function matchErrors(expected: Log[], actual: Log[], invalid: Span[]): string | 
 const missingErrors = (errors: Log[], invalid: Span[]) => errors.length >= ERROR_LIMIT ? []
 	: invalid.filter((span) => !errors.some((error) => error.code === 'E_INVALID_SYNTAX' && overlaps(error, span)))
 
-const describeNode = (node?: current.Node) => node && [node.id, node.expression, node.start, node.end, node.value, node.type, node.optional, node.body.length]
-
-const BRIEF_READS = ['nodes', 'json', 'buffer']
-
-const TREE_READS: Record<string, (ast: Tree) => unknown> = {
-	nodes: (ast) => [ast.isDynamic, ast.nodes.length, ast.flatNodes.map(describeNode)],
-	expressions: (ast) => ast.expressions,
-	json: (ast) => ast.toJSON(),
-	labels: (ast) => JSON.stringify(ast.toJSON(true)),
-	buffer: (ast) => ast.getBuffer(),
-	table: (ast) => ast.flatNodes.length > 2000 ? 'too long to print' : ast.toString(),
-	groups: (ast) => [ast.getPathNodes().map(describeNode), describeNode(ast.getQueryNode()), describeNode(ast.getFragmentNode()),
-		...Object.values(ast.getOriginNodes()).map(describeNode)],
-	lookups: (ast) => ast.flatNodes.slice(0, 12).map((node, index) => {
-		const content = ast.getContent(node)
-		return [content, describeNode(ast.getNode(index)), describeNode(ast.getNode(content)), describeNode(ast.getNodeByType(node.expression, 1)),
-			ast.getType(content), ast.getValue(content), ast.getValue(index)]
-	}),
-}
-
 class Comparison {
 	readonly outcomes: Outcome[] = []
 
-	/** `isFull` adds the reads that only present a tree that `nodes` already compares. */
+	/** `isFull` adds a request saved as bytes and loaded. */
 	constructor(readonly template: string, readonly url: string, private readonly isFull = true) {
+		// Without its `~`, the text would be part of the authority in 5.0.0. Another test reads it without the slash.
+		const bare = droppedTildes(template).find((index) => template[index - 1] !== '/' || template.slice(0, index).endsWith('://'))
+		if (bare !== undefined) this.template = template = `${template.slice(0, bare)}/${template.slice(bare)}`
 		const oracle = new Oracle(template)
 		this.readAlone(template, 'template', oracle)
 		this.readAlone(url, 'url')
@@ -520,8 +522,8 @@ class Comparison {
 			analyzer.getSearchParams()
 			return [first, analyzer.errors.slice(count)]
 		}, list.back)
+		this.compare(`${mode}.isDynamic`, defects(2, 9), [text], [plain], (library, input) => library.parse(input, { mode }).isDynamic)
 		this.readErrors(text, mode, oracle)
-		this.readTree(text, mode, oracle)
 	}
 
 	private readErrors(text: string, mode: Mode, oracle?: Oracle) {
@@ -543,29 +545,8 @@ class Comparison {
 		}
 		const copies = actual.map((error) => new previous.ErrorLog(error.code, error.message, error.start, error.end, error.param))
 		const format = (errors: Log[], source: current.Analyze) => attempt(() => [source.formatErrors(), source.hasErrors(), errors.map((error) => [String(error), JSON.stringify(error)])])
-		const formatted = format(copies, new previous.Analyze(text, { ast: Object.assign(new previous.AST('', { nodes: [] }), { errors: copies }) }) as unknown as current.Analyze)
+		const formatted = format(copies, new published.Analyze(text, { ast: Object.assign(new published.AST('', { nodes: [] }), { errors: copies }) }) as unknown as current.Analyze)
 		this.add({ read: `${mode}.formatErrors`, defects: [], before: formatted, expected: formatted, actual: format(actual, analyzer) })
-	}
-
-	private readTree(text: string, mode: Mode, oracle?: Oracle) {
-		const before = new previous.AST(text, { mode })
-		const expected = oracle?.defects.has(9) ? oracle.tree : before
-		const actual = current.parse(text, { mode })
-		const defects: Defect[] = oracle?.defects.has(9) ? [9] : []
-		for (const [name, read] of Object.entries(TREE_READS)) {
-			if (!this.isFull && !BRIEF_READS.includes(name)) continue
-			const answer = attempt(() => read(expected))
-			this.add({ read: `${mode}.ast.${name}`, defects, before: expected === before ? answer : attempt(() => read(before)), expected: answer, actual: attempt(() => read(actual)) })
-		}
-		if (!this.isFull) return
-		const restore = (library: Library, bytes: Uint8Array) => attempt(() => {
-			const ast = library.AST.fromBuffer(bytes)
-			return [ast.input, ast.isDynamic, ast.errors, JSON.stringify(ast.toJSON())]
-		})
-		const rebuilt = new previous.AST(text.toWellFormed(), { nodes: expected.nodes })
-		if (text.startsWith('\uFEFF')) defects.push(2)
-		this.add({ read: `${mode}.ast.fromBuffer`, defects, before: restore(previous, before.getBuffer()), actual: restore(current, actual.getBuffer()),
-			expected: attempt(() => [rebuilt.input, rebuilt.isDynamic, rebuilt.errors, JSON.stringify(rebuilt.toJSON())]) })
 	}
 
 	private readRequest(oracle: Oracle) {
@@ -580,11 +561,8 @@ class Comparison {
 		this.compare('request.getSearchParams', defects(1, 2, 3, 5, 8), [url, template], [matched.text, oracle.values], (library, input, base) => create(library, input, base).getSearchParams(), matched.back)
 		this.compare('request.getFragment', defects(2, 4, 7), [url, template], [keepFragment(sealed), oracle.fragment], (library, input, base) => create(library, input, base).getFragment())
 
-		const pair = (library: Library, tree?: Tree) => new library.Analyze(url, { base: new library.Analyze(template, { ast: tree } as never) as never }) as unknown as current.Analyze
-		const isStatic = oracle.defects.has(9)
-		const before = attempt(() => pair(previous).getBuffer())
-		this.add({ read: 'request.getBuffer', defects: isStatic ? [9] : [], before, expected: isStatic ? attempt(() => pair(previous, oracle.tree).getBuffer()) : before, actual: attempt(() => pair(current).getBuffer()) })
 		if (!this.isFull) return
+		const pair = (library: Library) => new library.Analyze(url, { base: new library.Analyze(template) as never }) as unknown as current.Analyze
 		const direct = this.outcomes.find((outcome) => outcome.read === 'request.getParams')!
 		// The bytes hold UTF-8, so a lone surrogate comes back as U+FFFD, also in the length that a missing value reports.
 		const restore = (library: Library) => attempt(() => library.Analyze.fromBuffer(pair(library).getBuffer()).getParams())
@@ -804,7 +782,7 @@ const FIXED: [Defect, string, string, string, unknown][] = [
 ]
 
 /** Templates that need an error, and the part it must touch. */
-const REFUSED: [string, string][] = [['/:a.', ':a.'], ['/:a.=1', ':a.'], ['/[a.]', '[a.]'], ['/[a.=1]', '[a.=1]'], ['?a.', 'a.'], ['?~a.=1', '~a.=1'], ['/pre[id]', 'pre[id]'], ['/[id]post', '[id]post'], ['/[a][b]', '[a][b]'], ['/[id(x)]', '[id(x)]'],
+const REFUSED: [string, string][] = [['/~x/:id', '~'], ['/a/~', '~'], ['/~*', '~'], ['/~.a', '~'], ['/:a.', ':a.'], ['/:a.=1', ':a.'], ['/[a.]', '[a.]'], ['/[a.=1]', '[a.=1]'], ['?a.', 'a.'], ['?~a.=1', '~a.=1'], ['/pre[id]', 'pre[id]'], ['/[id]post', '[id]post'], ['/[a][b]', '[a][b]'], ['/[id(x)]', '[id(x)]'],
 	['/[...a(b)]', '[...a(b)]'], ['/:a,b', ':a,b'], ['/:a]b', ':a]b'], ['/:a~b', ':a~b'], ['/:a b', ':a b'], ['/:\t', ':\t'], ['?=1', '=1'], ['?~', '~'], ['?.number', '.number'], ['?a&=1', '=1'], ['?a b', 'a b'], ['?a,b', 'a,b']]
 
 // ------------------------------------------------------------------------------------------------ tests
@@ -864,7 +842,7 @@ describe('Same answers as url-ast@5.0.0', () => {
 	it('a base set later, a base from another copy and the shape of a thrown error', () => {
 		const read = (library: Library) => {
 			const analyzer = new library.Analyze('/users/x?a=1') as unknown as current.Analyze
-			const before = [analyzer.mode, analyzer.ast.toJSON()]
+			const before = analyzer.mode
 			const request = analyzer.setParser(new library.Analyze('/users/:id.number?a') as never) as unknown as current.Analyze
 			let thrown: unknown
 			try {
@@ -873,7 +851,7 @@ describe('Same answers as url-ast@5.0.0', () => {
 				thrown = error
 			}
 			const other = new library.Analyze('/users/7', new previous.Analyze('/users/:id.number') as never) as unknown as current.Analyze
-			return [before, request.mode, request.ast.toJSON(), request.getSearchParams(), thrown instanceof library.ErrorLog, thrown instanceof Error, String(thrown), (thrown as Log).toString('/users/x'),
+			return [before, request.mode, request.getSearchParams(), thrown instanceof library.ErrorLog, thrown instanceof Error, String(thrown), (thrown as Log).toString('/users/x'),
 				JSON.stringify(thrown), Object.keys(thrown as object), other.getParams(), new library.Analyze('/a').getStaticProps()]
 		}
 		expect(attempt(() => read(current))).toBe(attempt(() => read(previous)))
@@ -911,7 +889,7 @@ describe(`${ITERATIONS} random pairs of template and URL`, () => {
 	it('same answers as url-ast@5.0.0 outside the defects', () => {
 		const { count, reads, kept } = run()
 		expect(count).toBe(ITERATIONS)
-		expect(reads).toBeGreaterThan(ITERATIONS * 30)
+		expect(reads).toBeGreaterThan(ITERATIONS * 24)
 		expect(kept).toEqual([])
 	}, 3_600_000)
 

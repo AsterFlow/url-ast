@@ -1,3 +1,7 @@
+---
+description: "Which value types exist, what does each accept, and what does an empty value give?"
+---
+
 # Types and defaults
 
 After this page you can choose the type of each parameter and know what an absent, empty or wrong value gives.

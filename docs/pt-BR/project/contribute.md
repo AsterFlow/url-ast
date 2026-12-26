@@ -68,14 +68,16 @@ Quando falta uma ferramenta, o build para com uma mensagem que diz como instalar
 | `engine/template.blood` | lê templates |
 | `engine/url.blood` | lê URLs |
 | `engine/query.blood` | lê a query de uma URL |
+| `engine/syntax.blood` | encontra os nós da árvore sintática |
 | `engine/cast.blood` | converte valores para os tipos |
 | `engine/errors.blood` | tem os textos dos erros |
 | `src/api.ts` | tem as classes públicas |
+| `src/tree.ts` | tem os tipos dos nós e monta a árvore sintática |
 | `src/bridge.ts` | conversa com o motor |
 
 ### Mudar a sintaxe {#change-the-syntax}
 
-Uma mudança na sintaxe dos templates costuma pedir duas edições: a regra no motor e o tipo inferido. A página [Como funciona](/pt-BR/project/internals) explica como os dois lados se encontram.
+Uma mudança na sintaxe dos templates pede ao menos duas edições: a regra no motor e o tipo inferido. Um tipo de valor novo pede mais, e o [AGENTS.md](https://github.com/AsterFlow/url-ast/blob/main/AGENTS.md) tem a lista. A página [Como funciona](/pt-BR/project/internals) explica como os dois lados se encontram.
 
 ## Build {#build}
 
@@ -101,7 +103,7 @@ Um pull request para a `main` roda todos eles, menos o `test:watch`, depois de u
 
 ### Resultados que mudaram {#parity}
 
-Um dos testes, `test/parity.test.ts`, compara os resultados com a 5.0.0 publicada. Só as [nove mudanças da versão 6](/pt-BR/project/upgrade) podem ser diferentes, então ele falha quando a sua mudança altera outro resultado.
+Um dos testes, `test/parity.test.ts`, compara os valores e os erros com os da 5.0.0 publicada. Só as [nove mudanças da versão 6](/pt-BR/project/upgrade) podem ser diferentes, então ele falha quando a sua mudança altera outro resultado que ele cobre. Ele não cobre todas as entradas: crie um teste para a que você mudou.
 
 ## Este site {#this-site}
 

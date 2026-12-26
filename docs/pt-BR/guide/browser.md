@@ -1,3 +1,7 @@
+---
+description: "Como iniciar o motor em um navegador, um bundler ou um runtime de edge?"
+---
+
 # Navegador e edge
 
 As regras do url-ast ficam em um motor, um arquivo WebAssembly (WASM) que navegadores e servidores conseguem executar. No Node, no Bun e no Deno, o motor inicia no import. No navegador, o seu código precisa carregá-lo antes. O mesmo vale para alguns ambientes edge, servidores que rodam perto do usuário, como o Cloudflare Workers.
@@ -15,6 +19,8 @@ initWasm(engine).then(() => {
 ```
 
 O `?url` no fim do import é um recurso do Vite. Ele copia o arquivo para o site compilado e devolve o endereço. Passe-o sempre: sem o endereço, o servidor de desenvolvimento do Vite não encontra o motor. Isso foi testado com o Vite 5.
+
+O build do Vite 5 recusa `await` fora de uma função, por isso o exemplo usa `.then()`. Para escrever `await initWasm(engine)` no topo de um módulo, defina `build.target` como `'esnext'`.
 
 ## Inicie o motor uma vez {#start-the-engine-once}
 

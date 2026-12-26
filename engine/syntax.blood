@@ -1,0 +1,244 @@
+/// The public syntax tree: records in document order that JS turns into nodes.
+///
+/// A record is 4 words: `category | type << 8 | flags << 16`, start, end, child count. The codes are private: JS has one name and
+/// one field for each. A category fits in 6 bits and a type in 4. Each family has free codes after it for new kinds.
+namespace urlast.syntax
+
+/// Categories. JS makes the two roots, `UrlTemplate` (1) and `Url` (2), which have no record.
+const LITERAL: u32 = 3
+const INVALID: u32 = 4
+
+const AUTHORITY: u32 = 8
+const SCHEME: u32 = 9
+const USERINFO: u32 = 10
+const HOST: u32 = 11
+const PORT: u32 = 12
+
+const PATH: u32 = 16
+const SEGMENT: u32 = 17
+const WILDCARD: u32 = 18
+
+pub const PARAMETER: u32 = 24
+const NAME: u32 = 25
+const TYPE: u32 = 26
+const MEMBER: u32 = 27
+const DEFAULT: u32 = 28
+
+const QUERY: u32 = 32
+const PAIR: u32 = 33
+const KEY: u32 = 34
+const VALUE: u32 = 35
+
+const FRAGMENT: u32 = 40
+
+/// Types.
+pub const STRING: u32 = 1
+pub const NUMBER: u32 = 4
+pub const BOOLEAN: u32 = 8
+pub const ARRAY: u32 = 12
+pub const ENUM: u32 = 13
+
+/// Flags, in their place in the first word.
+pub const OPTIONAL: u32 = 0x10000
+/// On a type: it has a list of members, even an empty one.
+const LISTED: u32 = OPTIONAL
+const CATCH_ALL: u32 = 0x20000
+/// The text has an escape: its value is decoded when the tree is built.
+const CODED: u32 = 0x40000
+
+/// The next free word, and the records written.
+pub struct Pen { pub at: u64, pub count: u64 = 0 }
+
+@inline(never)
+priv fn push(mut out: [u32], mut pen: Pen, kind: u32, more: u32, start: u64, end: u64) -> u64 {
+	let own: u64 = pen.at
+	out[own] = kind | more
+	urlast.answer.set_range(mut out, own + 1, start, end)
+	out[own + 3] = 0
+	pen.at += 4
+	pen.count += 1
+	own
+}
+
+/// Adds a child to the record at `parent`.
+@inline(never)
+priv fn child(mut out: [u32], mut pen: Pen, parent: u64, kind: u32, more: u32, start: u64, end: u64) -> u64 {
+	out[parent + 3] = out[parent + 3] + 1
+	push(mut out, mut pen, kind, more, start, end)
+}
+
+/// The flag of a text that has an escape.
+priv fn escapes(b: [u8], start: u64, end: u64) -> u32 { if urlast.text.find(b, start, end, '%') < end { CODED } else { 0 } }
+
+/// Adds a text whose escapes have a meaning.
+@inline(never)
+priv fn coded(b: [u8], mut out: [u32], mut pen: Pen, parent: u64, kind: u32, start: u64, end: u64) {
+	let _ = child(mut out, mut pen, parent, kind, escapes(b, start, end), start, end)
+}
+
+/// `[~]name[.type][=default]` in `from..end`, below the parameter at `parent`.
+@inline(never)
+priv fn declaration(b: [u8], from: u64, end: u64, parent: u64, mut out: [u32], mut pen: Pen) {
+	let start: u64 = from
+	if start < end && b[start] == '~' { start += 1; out[parent] = out[parent] | OPTIONAL }
+	let name_end: u64 = urlast.template.find(b, start, end, urlast.template.DOT | urlast.template.EQUALS)
+	let name = urlast.text.trimmed(b, start, name_end)
+	coded(b, mut out, mut pen, parent, NAME, name.start, name.end)
+	let at: u64 = name_end
+	if at < end && b[at] == '.' {
+		let first: u64 = at + 1
+		let open: u64 = urlast.template.find(b, first, end, urlast.template.EQUALS | urlast.template.OPEN)
+		let kind: u32 = urlast.template.type_of(b[first..open])
+		let close: u64 = open
+		let is_closed: bool = true
+		if open < end && b[open] == '[' { close = urlast.template.list_end(b, open, end, mut is_closed) }
+		at = urlast.text.find(b, close, end, '=')
+		let own: u64 = child(mut out, mut pen, parent, if kind == 0 { INVALID } else { TYPE }, kind << 8, first, at)
+		if kind == ENUM && close > open {
+			out[own] = out[own] | LISTED
+			let last: u64 = if is_closed { close - 1 } else { at }
+			let item: u64 = open + 1
+			while item <= last {
+				let stop: u64 = urlast.text.find(b, item, last, ',')
+				let range = urlast.text.trimmed(b, item, stop)
+				if range.end > range.start { let _ = child(mut out, mut pen, own, MEMBER, 0, range.start, range.end) }
+				item = stop + 1
+			}
+		}
+	}
+	if at < end { coded(b, mut out, mut pen, parent, DEFAULT, at + 1, end) }
+}
+
+/// Code of the parser node at `word`, see `tree.blood`.
+priv fn parsed(out: [u32], word: u64) -> u32 { out[word] & 255 }
+
+/// The path nodes of the parser `nodes[i..]`, as segments of `start..end`.
+priv fn path(b: [u8], nodes: u64, first: u64, total: u64, start: u64, end: u64, mut out: [u32], mut pen: Pen) {
+	let root: u64 = push(mut out, mut pen, PATH, 0, start, end)
+	let i: u64 = first
+	let from: u64 = start
+	if from < end && b[from] == '/' { from += 1 }
+	while from < end {
+		let own: u64 = child(mut out, mut pen, root, SEGMENT, 0, from, from)
+		let stop: u64 = urlast.text.find(b, from, end, '/')
+		while i < total && out[nodes + 4 * i + 1].to_u64() < stop {
+			let word: u64 = nodes + 4 * i
+			let kind: u32 = parsed(out, word)
+			let a: u64 = out[word + 1].to_u64()
+			let z: u64 = out[word + 2].to_u64()
+			if kind == urlast.tree.PATH && b[a] == '[' { let _ = child(mut out, mut pen, own, INVALID, 0, a, z) }
+			else if kind == urlast.tree.PATH { coded(b, mut out, mut pen, own, LITERAL, a, z) }
+			else if kind == urlast.tree.WILDCARD { let _ = child(mut out, mut pen, own, WILDCARD, 0, a, z) }
+			else {
+				let is_all: bool = kind != urlast.tree.DYNAMIC
+				let more: u32 = (if (out[word] & urlast.template.OPTIONAL) != 0 { OPTIONAL } else { 0 }) | (if is_all { CATCH_ALL } else { 0 })
+				let parameter: u64 = child(mut out, mut pen, own, PARAMETER, more, a, z)
+				let edge: u64 = if b[a] == ':' { 0 } else if b[a + 1] == '[' { 2 } else { 1 }
+				let inner: u64 = a + std.num.max(edge, 1) + if is_all { 3 } else { 0 }
+				declaration(b, inner, z - edge, parameter, mut out, mut pen)
+			}
+			// A part may hold a slash itself. Looking again after every part would read the segment once for each.
+			if z > stop { stop = urlast.text.find(b, z, end, '/') }
+			i += 1 + out[word + 3].to_u64()
+		}
+		out[own + 2] = stop.to_u32()
+		from = stop + 1
+	}
+}
+
+/// The declarations of `start..end`, below the query at `root`.
+priv fn items(b: [u8], start: u64, end: u64, root: u64, mut out: [u32], mut pen: Pen) {
+	let from: u64 = start
+	while from < end {
+		let stop: u64 = std.num.min(urlast.template.declaration_end(b, from, urlast.template.AMP | urlast.template.SEMICOLON | urlast.template.HASH), end)
+		if stop > from {
+			let own: u64 = child(mut out, mut pen, root, PARAMETER, 0, from, stop)
+			declaration(b, from, stop, own, mut out, mut pen)
+		}
+		from = stop + 1
+	}
+}
+
+/// Writes the tree of the template `b`, whose parser left `total` nodes at word `nodes`.
+pub fn template(b: [u8], nodes: u64, total: u64, start: u64, end: u64, hash: u64, mut out: [u32], mut pen: Pen) {
+	let i: u64 = 0
+	let host: u64 = 0
+	let bare: u64 = 0
+	if total > 0 {
+		let kind: u32 = parsed(out, nodes)
+		if kind == urlast.tree.PROTOCOL {
+			host = out[nodes + 2].to_u64() + 3
+			let _ = push(mut out, mut pen, SCHEME, 0, 0, host - 3)
+			i = 1
+		}
+		if kind == urlast.tree.PARAMETER || kind == urlast.tree.DEFAULT || kind == urlast.tree.TYPE { bare = start }
+	}
+	if bare == 0 && (host > 0 || start > 0) {
+		let own: u64 = push(mut out, mut pen, AUTHORITY, 0, host, start)
+		let host_end: u64 = urlast.text.find(b, host, start, ':')
+		let _ = child(mut out, mut pen, own, HOST, 0, host, host_end)
+		if host_end < start { let _ = child(mut out, mut pen, own, PORT, 0, host_end + 1, start) }
+		while i < total && (parsed(out, nodes + 4 * i) == urlast.tree.HOSTNAME || parsed(out, nodes + 4 * i) == urlast.tree.PORT) { i += 1 }
+	}
+	if bare > 0 { path(b, nodes, 0, 0, 0, 0, mut out, mut pen) } else { path(b, nodes, i, total, start, end, mut out, mut pen) }
+	if bare > 0 || (end < b.len && b[end] == '?') {
+		let from: u64 = if bare > 0 { 0 } else { end + 1 }
+		let own: u64 = push(mut out, mut pen, QUERY, 0, from, hash)
+		if bare > 0 { items(b, 0, bare, own, mut out, mut pen) }
+		if end < hash { items(b, end + 1, hash, own, mut out, mut pen) }
+	}
+	fragment(b, b.len, hash, mut out, mut pen)
+}
+
+priv fn fragment(b: [u8], n: u64, hash: u64, mut out: [u32], mut pen: Pen) {
+	if hash >= n { return }
+	let _ = push(mut out, mut pen, FRAGMENT, escapes(b, hash + 1, n), hash + 1, n)
+}
+
+/// Writes the tree of the URL `b[0..n]`, whose origin and pathname are in `out`.
+pub fn url(b: [u8], n: u64, mut out: [u32], mut pen: Pen) {
+	let s = urlast.text.Scan {}
+	urlast.text.skip(b, n, mut s, urlast.text.QUERY | urlast.text.HASH)
+	let end: u64 = s.i
+	urlast.text.skip(b, n, mut s, urlast.text.HASH)
+	let hash: u64 = s.i
+	let start: u64 = if (out[urlast.answer.FLAGS] & urlast.answer.PATHNAME_IN_TEXT) != 0 { end } else { out[urlast.answer.PATHNAME].to_u64() }
+	let host: u64 = 0
+	let scheme: u64 = out[urlast.answer.PROTOCOL + 1].to_u64()
+	if scheme > 0 {
+		let _ = push(mut out, mut pen, SCHEME, 0, 0, scheme)
+		host = scheme + 3
+	}
+	if host > 0 || start > 0 {
+		let own: u64 = push(mut out, mut pen, AUTHORITY, 0, host, start)
+		let from: u64 = host
+		for i: u64 in from..start { if b[i] == '@' { host = i + 1 } }
+		if host > from { let _ = child(mut out, mut pen, own, USERINFO, 0, from, host - 1) }
+		let host_end: u64 = std.num.max(out[urlast.answer.HOST + 1].to_u64(), host)
+		let _ = child(mut out, mut pen, own, HOST, 0, host, host_end)
+		if host_end < start { let _ = child(mut out, mut pen, own, PORT, 0, host_end + 1, start) }
+	}
+	let root: u64 = push(mut out, mut pen, PATH, 0, start, end)
+	if start < end && b[start] == '/' { start += 1 }
+	while start < end {
+		let stop: u64 = urlast.text.find(b, start, end, '/')
+		let own: u64 = child(mut out, mut pen, root, SEGMENT, 0, start, stop)
+		if stop > start { coded(b, mut out, mut pen, own, LITERAL, start, stop) }
+		start = stop + 1
+	}
+	if end < hash {
+		let own: u64 = push(mut out, mut pen, QUERY, 0, end + 1, hash)
+		let from: u64 = end + 1
+		while from < hash {
+			let stop: u64 = urlast.text.find(b, from, hash, '&')
+			if stop > from {
+				let pair: u64 = child(mut out, mut pen, own, PAIR, 0, from, stop)
+				let equals: u64 = urlast.text.find(b, from, stop, '=')
+				coded(b, mut out, mut pen, pair, KEY, from, equals)
+				if equals < stop { coded(b, mut out, mut pen, pair, VALUE, equals + 1, stop) }
+			}
+			from = stop + 1
+		}
+	}
+	fragment(b, n, hash, mut out, mut pen)
+}

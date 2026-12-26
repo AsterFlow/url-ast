@@ -14,7 +14,7 @@ describe('NormalizePath', () => {
       ['/a/[[id.number]]', typed<NormalizePath<'/a/[[id.number]]'>>('/a/[[id]]')],
       ['/d/[...path]', typed<NormalizePath<'/d/[...path]'>>('/d/[...path]')],
       ['/d/[[...path]]', typed<NormalizePath<'/d/[[...path]]'>>('/d/[[...path]]')],
-      ['/~a/b', typed<NormalizePath<'/~a/b'>>('/a/b')],
+      ['/~a/b', typed<NormalizePath<'/~a/b'>>('/~a/b')],
     ] as const
     for (const [template, pathname] of cases) expect(new Analyze(template).getPathname()).toBe(pathname)
   })

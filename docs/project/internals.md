@@ -79,7 +79,7 @@ Each trip to the engine takes a little time, and so does copying text. For this 
 
 The template also remembers whether you read the path, the query or both. After the first URL, everything you usually read comes back in one trip.
 
-The syntax tree and the list of errors are prepared only when you ask for `ast` or `errors`.
+The syntax tree is prepared only when you read `ast.root`, and the list of errors only when you read `errors`.
 
 ## When the engine fails {#when-the-engine-fails}
 

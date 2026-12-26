@@ -32,7 +32,7 @@ for (const unit of units) {
         const request = new Analyze(input, template)
         request.getParams()
         request.getSearchParams()
-        void request.ast
+        void request.ast.root
         new Analyze(input, { mode: 'url' }).getSearchParams()
       }))
       worst.template = Math.max(worst.template, read(() => {
@@ -40,7 +40,7 @@ for (const unit of units) {
         analyzer.getParams()
         analyzer.getSearchParams()
         analyzer.getPathname()
-        void analyzer.ast
+        void analyzer.ast.root
       }))
     }
   }

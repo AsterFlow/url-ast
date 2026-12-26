@@ -8,15 +8,15 @@
 			"input": "/users/1000/posts/hello-world?page=10&q=searchterm",
 			"runtime": "Bun 1.4.0",
 			"times": {
-				"url-ast": 332,
-				"fast-querystring": 1005,
-				"native-url": 1264,
-				"query-string": 1656,
-				"qs": 1994,
-				"url-parse": 2754,
-				"url-ast@3.0.1 (ts)": 4816,
-				"url-ast@5.0.0": 8042,
-				"url-ast@4.1.3": 16662
+				"url-ast": 287,
+				"fast-querystring": 962,
+				"native-url": 1150,
+				"query-string": 1496,
+				"qs": 1837,
+				"url-parse": 2661,
+				"url-ast@3.0.1 (ts)": 4549,
+				"url-ast@5.0.0": 8596,
+				"url-ast@4.1.3": 17769
 			}
 		},
 		{
@@ -24,15 +24,15 @@
 			"input": "/users/1000/posts/hello%20world?page=10&q=caf%C3%A9",
 			"runtime": "Bun 1.4.0",
 			"times": {
-				"url-ast": 592,
-				"fast-querystring": 1098,
-				"native-url": 1376,
-				"query-string": 1610,
-				"qs": 1972,
-				"url-parse": 2925,
-				"url-ast@3.0.1 (ts)": 5216,
-				"url-ast@5.0.0": 8422,
-				"url-ast@4.1.3": 16936
+				"url-ast": 468,
+				"fast-querystring": 1139,
+				"native-url": 1281,
+				"query-string": 1777,
+				"qs": 1981,
+				"url-parse": 2828,
+				"url-ast@3.0.1 (ts)": 5147,
+				"url-ast@5.0.0": 8148,
+				"url-ast@4.1.3": 16151
 			}
 		},
 		{
@@ -40,15 +40,15 @@
 			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
 			"runtime": "Bun 1.4.0",
 			"times": {
-				"fast-querystring": 406,
-				"url-ast": 592,
-				"native-url": 757,
-				"query-string": 1833,
-				"url-ast@5.0.0": 1859,
-				"qs": 2330,
-				"url-parse": 3753,
-				"url-ast@4.1.3": 5286,
-				"url-ast@3.0.1 (ts)": 5490
+				"fast-querystring": 383,
+				"url-ast": 538,
+				"native-url": 650,
+				"url-ast@5.0.0": 1760,
+				"query-string": 1878,
+				"qs": 2235,
+				"url-parse": 4137,
+				"url-ast@3.0.1 (ts)": 4977,
+				"url-ast@4.1.3": 5340
 			}
 		},
 		{
@@ -56,15 +56,15 @@
 			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
 			"runtime": "Bun 1.4.0",
 			"times": {
-				"native-url": 149,
-				"fast-querystring": 397,
-				"url-ast": 1708,
-				"query-string": 1887,
-				"qs": 2208,
-				"url-ast@5.0.0": 3411,
-				"url-ast@4.1.3": 3585,
-				"url-parse": 3882,
-				"url-ast@3.0.1 (ts)": 5098
+				"native-url": 145,
+				"fast-querystring": 391,
+				"url-ast": 1167,
+				"query-string": 1874,
+				"qs": 2478,
+				"url-ast@5.0.0": 3572,
+				"url-parse": 4007,
+				"url-ast@4.1.3": 3731,
+				"url-ast@3.0.1 (ts)": 4564
 			}
 		},
 		{
@@ -72,12 +72,12 @@
 			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
 			"runtime": "Bun 1.4.0",
 			"times": {
-				"native-url": 200,
-				"url-ast": 224,
-				"url-ast@5.0.0": 853,
-				"url-parse": 1650,
-				"url-ast@4.1.3": 4002,
-				"url-ast@3.0.1 (ts)": 5234
+				"native-url": 179,
+				"url-ast": 183,
+				"url-ast@5.0.0": 755,
+				"url-parse": 1590,
+				"url-ast@4.1.3": 3836,
+				"url-ast@3.0.1 (ts)": 4892
 			}
 		},
 		{
@@ -85,12 +85,12 @@
 			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
 			"runtime": "Bun 1.4.0",
 			"times": {
-				"native-url": 203,
-				"url-ast": 200,
-				"url-ast@5.0.0": 779,
-				"url-parse": 1818,
-				"url-ast@4.1.3": 4233,
-				"url-ast@3.0.1 (ts)": 5177
+				"native-url": 191,
+				"url-ast": 196,
+				"url-ast@5.0.0": 684,
+				"url-parse": 1584,
+				"url-ast@4.1.3": 3877,
+				"url-ast@3.0.1 (ts)": 4518
 			}
 		},
 		{
@@ -98,15 +98,15 @@
 			"input": "/users/1000/posts/hello-world?page=10&q=searchterm",
 			"runtime": "Node 26.7.0",
 			"times": {
-				"url-ast": 378,
-				"fast-querystring": 953,
-				"native-url": 1372,
-				"query-string": 2291,
-				"qs": 2324,
-				"url-parse": 3145,
-				"url-ast@3.0.1 (ts)": 4220,
-				"url-ast@5.0.0": 8414,
-				"url-ast@4.1.3": 14528
+				"url-ast": 345,
+				"fast-querystring": 819,
+				"native-url": 1162,
+				"query-string": 1954,
+				"qs": 2079,
+				"url-parse": 2838,
+				"url-ast@3.0.1 (ts)": 3856,
+				"url-ast@5.0.0": 7547,
+				"url-ast@4.1.3": 13374
 			}
 		},
 		{
@@ -114,15 +114,15 @@
 			"input": "/users/1000/posts/hello%20world?page=10&q=caf%C3%A9",
 			"runtime": "Node 26.7.0",
 			"times": {
-				"url-ast": 614,
-				"fast-querystring": 1022,
-				"native-url": 1407,
-				"query-string": 2142,
-				"qs": 2206,
-				"url-parse": 3168,
-				"url-ast@3.0.1 (ts)": 4230,
-				"url-ast@5.0.0": 7706,
-				"url-ast@4.1.3": 14320
+				"url-ast": 530,
+				"fast-querystring": 931,
+				"native-url": 1277,
+				"query-string": 1926,
+				"qs": 1981,
+				"url-parse": 2843,
+				"url-ast@3.0.1 (ts)": 4031,
+				"url-ast@5.0.0": 7116,
+				"url-ast@4.1.3": 13293
 			}
 		},
 		{
@@ -130,15 +130,15 @@
 			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
 			"runtime": "Node 26.7.0",
 			"times": {
+				"url-ast": 506,
 				"fast-querystring": 515,
-				"url-ast": 611,
-				"native-url": 635,
-				"url-ast@5.0.0": 2077,
-				"query-string": 2353,
-				"qs": 2532,
-				"url-parse": 3558,
-				"url-ast@3.0.1 (ts)": 5240,
-				"url-ast@4.1.3": 5736
+				"native-url": 640,
+				"url-ast@5.0.0": 2008,
+				"query-string": 2289,
+				"qs": 2655,
+				"url-parse": 3357,
+				"url-ast@3.0.1 (ts)": 5040,
+				"url-ast@4.1.3": 5422
 			}
 		},
 		{
@@ -146,15 +146,15 @@
 			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
 			"runtime": "Node 26.7.0",
 			"times": {
-				"native-url": 405,
-				"fast-querystring": 525,
-				"url-ast": 1687,
-				"query-string": 2445,
-				"qs": 2532,
-				"url-parse": 3706,
-				"url-ast@4.1.3": 3591,
-				"url-ast@5.0.0": 3806,
-				"url-ast@3.0.1 (ts)": 5018
+				"native-url": 364,
+				"fast-querystring": 481,
+				"url-ast": 995,
+				"query-string": 2244,
+				"qs": 2403,
+				"url-ast@4.1.3": 3105,
+				"url-ast@5.0.0": 3279,
+				"url-parse": 3277,
+				"url-ast@3.0.1 (ts)": 4418
 			}
 		},
 		{
@@ -162,12 +162,12 @@
 			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
 			"runtime": "Node 26.7.0",
 			"times": {
-				"url-ast": 185,
-				"native-url": 410,
-				"url-ast@5.0.0": 780,
-				"url-parse": 1628,
-				"url-ast@4.1.3": 4467,
-				"url-ast@3.0.1 (ts)": 5510
+				"url-ast": 163,
+				"native-url": 417,
+				"url-ast@5.0.0": 1028,
+				"url-parse": 1503,
+				"url-ast@4.1.3": 4219,
+				"url-ast@3.0.1 (ts)": 5319
 			}
 		},
 		{
@@ -175,12 +175,12 @@
 			"input": "https://api.example.com:8080/v1/users/42/posts?sort=date&order=desc&limit=10#top",
 			"runtime": "Node 26.7.0",
 			"times": {
-				"url-ast": 180,
-				"native-url": 420,
-				"url-ast@5.0.0": 740,
-				"url-parse": 1680,
-				"url-ast@4.1.3": 3955,
-				"url-ast@3.0.1 (ts)": 5117
+				"url-ast": 172,
+				"native-url": 406,
+				"url-ast@5.0.0": 797,
+				"url-parse": 1664,
+				"url-ast@4.1.3": 3825,
+				"url-ast@3.0.1 (ts)": 4959
 			}
 		}
 	]

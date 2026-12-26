@@ -1,21 +1,21 @@
-/// Route templates (`/users/:id.number?page.number=1`): the node tree, the errors and the compiled program.
+/// Route templates (`/users/:id.number?page.number=1`): the errors, the compiled program and the nodes that `syntax.blood` reads.
 ///
 /// The grammar is flat (a path segment and a query item hold one declaration each, the fragment is literal text), so the parser is
-/// a set of loops and the tree has two levels. Offsets are bytes of the input until `answer.widen`.
+/// a set of loops and its nodes have two levels. Offsets are bytes of the input until `answer.widen`.
 namespace urlast.template
 
 /// Tokens of a template. The first three are those of a URL.
 const SLASH: u32 = urlast.text.SLASH.to_u32()
 const QUERY: u32 = urlast.text.QUERY.to_u32()
-const HASH: u32 = urlast.text.HASH.to_u32()
+pub const HASH: u32 = urlast.text.HASH.to_u32()
 const COLON: u32 = 8
-const OPEN: u32 = 16
+pub const OPEN: u32 = 16
 const CLOSE: u32 = 32
 const STAR: u32 = 64
-const AMP: u32 = 128
-const SEMICOLON: u32 = 256
-const DOT: u32 = 512
-const EQUALS: u32 = 1024
+pub const AMP: u32 = 128
+pub const SEMICOLON: u32 = 256
+pub const DOT: u32 = 512
+pub const EQUALS: u32 = 1024
 const COMMA: u32 = 2048
 const TILDE: u32 = 4096
 const PAREN: u32 = 8192
@@ -36,14 +36,14 @@ priv fn token(c: u8) -> u32 {
 priv fn at(b: [u8], i: u64) -> u8 { if i < b.len { b[i] } else { 0 } }
 
 /// First index in `from..to` with a token of `set`, or `to`.
-priv fn find(b: [u8], from: u64, to: u64, set: u32) -> u64 {
+pub fn find(b: [u8], from: u64, to: u64, set: u32) -> u64 {
 	let i: u64 = from
 	while i < to && (token(b[i]) & set) == 0 { i += 1 }
 	i
 }
 
 /// Position after the bracket that closes the list opened at `open`, or `to` when it is not closed there.
-priv fn list_end(b: [u8], open: u64, to: u64, mut is_closed: bool) -> u64 {
+pub fn list_end(b: [u8], open: u64, to: u64, mut is_closed: bool) -> u64 {
 	let depth: u64 = 0
 	is_closed = true
 	for i: u64 in open..to {
@@ -61,7 +61,7 @@ priv struct Span { start: u64, node_end: u64, end: u64, name: urlast.text.Range,
 /// A path segment: its text, its first dynamic node and the declaration of that node, `NONE` when it has none.
 @derive(Copy)
 priv struct Segment { start: u64, end: u64, dynamic: u64, decl: u64 }
-const NONE: u64 = urlast.tree.NONE.to_u64()
+const NONE: u64 = 0xFFFFFFFF
 
 priv struct Work {
 	nodes: u64 = 0
@@ -89,12 +89,15 @@ priv fn fail_with(mut w: Work, mut out: [u32], mut text: [u8], kind: urlast.erro
 	urlast.errors.quoting(mut out, mut text, mut w.c, mut w.log, kind, start, end, q1, q2)
 }
 
-priv fn node(mut w: Work, mut out: [u32], expression: u32, start: u64, end: u64, kind: u32, optional: bool) -> u64 {
+/// Flag of an optional node, next to its code.
+pub const OPTIONAL: u32 = 256
+
+/// Writes a node: 4 words with its code and flag, start, end and child count.
+priv fn node(mut w: Work, mut out: [u32], expression: u32, start: u64, end: u64, optional: bool) -> u64 {
 	let index: u64 = w.nodes
 	let word: u64 = urlast.answer.BODY + 4 * index
-	out[word] = (index.to_u32() & 255) | (expression << 8) | (kind << 16) | (if optional { 1u32 << 24 } else { 0 })
-	out[word + 1] = start.to_u32()
-	out[word + 2] = end.to_u32()
+	out[word] = if optional { expression | OPTIONAL } else { expression }
+	urlast.answer.set_range(mut out, word + 1, start, end)
 	out[word + 3] = 0
 	w.nodes += 1
 	index
@@ -104,33 +107,33 @@ priv fn node(mut w: Work, mut out: [u32], expression: u32, start: u64, end: u64,
 priv fn close(mut w: Work, mut out: [u32], index: u64, optional: bool) {
 	let word: u64 = urlast.answer.BODY + 4 * index
 	out[word + 3] = (w.nodes - index - 1).to_u32()
-	if optional { out[word] = out[word] | (1u32 << 24) }
+	if optional { out[word] = out[word] | OPTIONAL }
 	w.root = index
 }
 priv fn leaf(mut w: Work, mut out: [u32], expression: u32, start: u64, end: u64) {
-	let index: u64 = node(mut w, mut out, expression, start, end, 0, false)
+	let index: u64 = node(mut w, mut out, expression, start, end, false)
 	close(mut w, mut out, index, false)
 }
 
-priv fn expression_of(out: [u32], index: u64) -> u32 { (out[urlast.answer.BODY + 4 * index] >> 8) & 255 }
+priv fn expression_of(out: [u32], index: u64) -> u32 { out[urlast.answer.BODY + 4 * index] & 255 }
 
 // Declarations
 
 /// Type of an annotation without its list, or 0.
-priv fn type_of(word: [u8]) -> u32 {
-	if word == b"number" { return urlast.tree.NUMBER }
-	if word == b"boolean" { return urlast.tree.BOOLEAN }
-	if word == b"string" { return urlast.tree.STRING }
-	if word == b"array" { return urlast.tree.ARRAY }
-	if word == b"enum" || word == b"enums" { return urlast.tree.ENUM }
+pub fn type_of(word: [u8]) -> u32 {
+	if word == b"number" { return urlast.syntax.NUMBER }
+	if word == b"boolean" { return urlast.syntax.BOOLEAN }
+	if word == b"string" { return urlast.syntax.STRING }
+	if word == b"array" { return urlast.syntax.ARRAY }
+	if word == b"enum" || word == b"enums" { return urlast.syntax.ENUM }
 	0
 }
 
 priv fn cast_of(kind: u32, has_list: bool) -> u32 {
-	if kind == urlast.tree.NUMBER { return urlast.answer.NUMBER }
-	if kind == urlast.tree.BOOLEAN { return urlast.answer.BOOLEAN }
-	if kind == urlast.tree.ARRAY { return urlast.cast.ARRAY }
-	if kind == urlast.tree.ENUM { return if has_list { urlast.cast.ENUM } else { urlast.cast.ARRAY } }
+	if kind == urlast.syntax.NUMBER { return urlast.answer.NUMBER }
+	if kind == urlast.syntax.BOOLEAN { return urlast.answer.BOOLEAN }
+	if kind == urlast.syntax.ARRAY { return urlast.cast.ARRAY }
+	if kind == urlast.syntax.ENUM { return if has_list { urlast.cast.ENUM } else { urlast.cast.ARRAY } }
 	urlast.answer.TEXT
 }
 
@@ -151,7 +154,7 @@ priv fn variants(b: [u8], from: u64, to: u64, mut w: Work, mut text: [u8]) {
 }
 
 /// End of the declaration at `start`: the first token of `stop` outside the list of a type.
-priv fn declaration_end(b: [u8], start: u64, stop: u32) -> u64 {
+pub fn declaration_end(b: [u8], start: u64, stop: u32) -> u64 {
 	let name_end: u64 = find(b, start, b.len, stop | DOT | EQUALS)
 	if at(b, name_end) != '.' { return find(b, name_end, b.len, stop) }
 	let type_end: u64 = find(b, name_end, b.len, stop | EQUALS | OPEN)
@@ -211,12 +214,12 @@ priv fn declaration(b: [u8], from: u64, end: u64, expression: u32, is_kept: bool
 	}
 	let has_list: bool = open < type_end
 	let first: u64 = w.lists.len()
-	if has_list && kind == urlast.tree.ENUM { variants(b, open + 1, if is_closed { list_close - 1 } else { type_end }, mut w, mut text) }
+	if has_list && kind == urlast.syntax.ENUM { variants(b, open + 1, if is_closed { list_close - 1 } else { type_end }, mut w, mut text) }
 	let listed: u64 = w.lists.len()
 	let is_unknown: bool = false
 	if has_type {
 		let annotation = b[name_end + 1..type_end]
-		if has_list && kind != urlast.tree.ENUM { fail_with(mut w, mut out, mut text, .NoParameters, open, type_end, annotation, b"") }
+		if has_list && kind != urlast.syntax.ENUM { fail_with(mut w, mut out, mut text, .NoParameters, open, type_end, annotation, b"") }
 		else if has_list && !is_closed { fail_at(mut w, mut out, mut text, .UnclosedEnum, open, type_end) }
 		else if has_list && list_close < type_end && b[type_end - 1] != ']' { fail_with(mut w, mut out, mut text, .AfterEnum, open, type_end, annotation, b"") }
 		else if annotation.len == 0 { fail_at(mut w, mut out, mut text, .EmptyType, name_end, name_end + 1) }
@@ -233,7 +236,7 @@ priv fn declaration(b: [u8], from: u64, end: u64, expression: u32, is_kept: bool
 	let name = urlast.text.trimmed(b, start, name_end)
 	let cast: u32 = cast_of(kind, has_list)
 	if is_named {
-		let _ = node(mut w, mut out, expression, start, node_end, if kind != 0 { kind } else { urlast.tree.STRING }, optional)
+		let _ = node(mut w, mut out, expression, start, node_end, optional)
 		let begin = w.c
 		if optional { decl[urlast.program.FLAGS] = urlast.program.OPTIONAL }
 		if !urlast.text.decode(b, name.start, name.end, mut text, mut w.c) {
@@ -247,11 +250,11 @@ priv fn declaration(b: [u8], from: u64, end: u64, expression: u32, is_kept: bool
 		decl[urlast.program.FIRST] = d.to_u32()
 		decl[urlast.program.TAG] = urlast.program.tag(text, begin.at, w.c.at)
 	}
-	if is_unknown { let _ = node(mut w, mut out, urlast.tree.TYPE, name_end + 1, type_end, 0, false) }
+	if is_unknown { let _ = node(mut w, mut out, urlast.tree.TYPE, name_end + 1, type_end, false) }
 	let has_default: bool = type_end + 1 < end
 	if has_default {
 		default_value(b, type_end + 1, end, cast, first, d, mut w, mut out, mut text, mut decl)
-		let _ = node(mut w, mut out, urlast.tree.DEFAULT, type_end + 1, end, 0, false)
+		let _ = node(mut w, mut out, urlast.tree.DEFAULT, type_end + 1, end, false)
 	}
 	if is_named && is_kept {
 		for k: u64 in 0..16 { w.decls.push(decl[k]) }
@@ -311,11 +314,11 @@ priv fn path(b: [u8], start: u64, mut w: Work, mut out: [u32], mut text: [u8]) {
 			w.path_end = index
 			w.path_count = w.spans.len()
 			index = query(b, index, mut w, mut out, mut text)
-			if index < b.len { fragment(b, index, mut w, mut out) }
+			if index < b.len { w.hash = index }
 			return
 		} else if c == '#' {
 			w.path_end = index
-			fragment(b, index, mut w, mut out)
+			w.hash = index
 			index = b.len
 		} else if c == '*' {
 			if follows_bracket(b, index, w, out) { fail_with(mut w, mut out, mut text, .Mixed, index, index + 1, b"*", b"") }
@@ -342,7 +345,7 @@ priv fn follows_bracket(b: [u8], index: u64, w: Work, out: [u32]) -> bool {
 	expression >= urlast.tree.DYNAMIC && expression <= urlast.tree.OPTIONAL_CATCH_ALL && b[out[urlast.answer.BODY + 4 * w.root + 1].to_u64()] == '['
 }
 
-/// Static text of a segment. A leading `~` marks the segment as optional.
+/// Static text of a segment. A leading `~` is an error, because only a parameter can be optional; it stays in the text.
 priv fn static_text(b: [u8], index: u64, segment: u64, mut w: Work, mut out: [u32], mut text: [u8]) -> u64 {
 	let end: u64 = find(b, index, b.len, TEXT_STOP)
 	let c: u8 = b[index]
@@ -354,11 +357,10 @@ priv fn static_text(b: [u8], index: u64, segment: u64, mut w: Work, mut out: [u3
 		if b[i] == '&' { fail_with(mut w, mut out, mut text, .Token, i, i + 1, b"&", b"Ampersand") }
 		if b[i] == ';' { fail_with(mut w, mut out, mut text, .Token, i, i + 1, b";", b"Semicolon") }
 	}
-	let optional: bool = index == segment && c == '~'
-	let start: u64 = if optional { index + 1 } else { index }
-	if end > start {
-		let path: u64 = node(mut w, mut out, urlast.tree.PATH, start, end, 0, optional)
-		close(mut w, mut out, path, optional)
+	if index == segment && c == '~' { fail_at(mut w, mut out, mut text, .Tilde, index, index + 1) }
+	if end > index {
+		let path: u64 = node(mut w, mut out, urlast.tree.PATH, index, end, false)
+		close(mut w, mut out, path, false)
 	}
 	end
 }
@@ -373,7 +375,7 @@ priv fn has_delimiter(name: [u8], set: u32) -> bool {
 priv fn colon(b: [u8], index: u64, mut w: Work, mut out: [u32], mut text: [u8]) -> u64 {
 	let end: u64 = declaration_end(b, index + 1, PATH_STOP)
 	w.is_dynamic = true
-	let parent: u64 = node(mut w, mut out, urlast.tree.DYNAMIC, index, end, 0, false)
+	let parent: u64 = node(mut w, mut out, urlast.tree.DYNAMIC, index, end, false)
 	let optional: bool = declaration(b, index + 1, end, urlast.tree.VARIABLE, true, mut w, mut out, mut text)
 	close(mut w, mut out, parent, optional)
 
@@ -433,7 +435,7 @@ priv fn bracket(b: [u8], index: u64, is_inside: bool, mut w: Work, mut out: [u32
 	w.is_dynamic = true
 	if is_catch_all { w.has_catch_all = true }
 	let expression: u32 = if !is_catch_all { urlast.tree.DYNAMIC } else if is_double { urlast.tree.OPTIONAL_CATCH_ALL } else { urlast.tree.CATCH_ALL }
-	let parent: u64 = node(mut w, mut out, expression, index, after, urlast.tree.STRING, false)
+	let parent: u64 = node(mut w, mut out, expression, index, after, false)
 	let optional: bool = declaration(b, inner, close_at, urlast.tree.VARIABLE, true, mut w, mut out, mut text)
 	if is_double {
 		let flags: u64 = w.decls.len() - urlast.program.DECL + urlast.program.FLAGS
@@ -478,7 +480,7 @@ priv fn is_bracket_sound(b: [u8], start: u64, end: u64, is_catch_all: bool, mut 
 priv fn query(b: [u8], index: u64, mut w: Work, mut out: [u32], mut text: [u8]) -> u64 {
 	let end: u64 = find(b, index + 1, b.len, HASH)
 	if end == index + 1 { empty_query(b, index, mut w, mut out, mut text) }
-	let parent: u64 = node(mut w, mut out, urlast.tree.QUERY, index, end, 0, false)
+	let parent: u64 = node(mut w, mut out, urlast.tree.QUERY, index, end, false)
 	let optional: bool = items(b, index + 1, end, true, mut w, mut out, mut text)
 	close(mut w, mut out, parent, optional)
 	end
@@ -530,14 +532,6 @@ priv fn items(b: [u8], start: u64, end: u64, is_kept: bool, mut w: Work, mut out
 		index = item_end + 1
 	}
 	optional
-}
-
-/// The fragment is literal text: everything after the first `#`.
-priv fn fragment(b: [u8], index: u64, mut w: Work, mut out: [u32]) {
-	w.hash = index
-	let parent: u64 = node(mut w, mut out, urlast.tree.HASH, index, b.len, urlast.tree.STRING, false)
-	if b.len > index + 1 { let _ = node(mut w, mut out, urlast.tree.FRAGMENT, index + 1, b.len, 0, false) }
-	close(mut w, mut out, parent, false)
 }
 
 // Answer and program
@@ -606,7 +600,8 @@ priv fn segments(b: [u8], w: Work, out: [u32]) -> Vec<Segment> {
 priv fn pathname(b: [u8], list: Vec<Segment>, mut w: Work, mut out: [u32], mut text: [u8]) -> u32 {
 	let is_raw: bool = w.is_plain_origin && w.path_end > w.path && b[w.path] == '/'
 	for i: u64 in w.path..w.path_end {
-		if (token(b[i]) & (ANY - SLASH - DOT)) != 0 || (b[i] == '/' && i + 1 < w.path_end && b[i + 1] == '/') { is_raw = false }
+		let is_leading_tilde: bool = b[i] == '~' && b[i - if i > w.path { 1 } else { 0 }] == '/'
+		if (!is_leading_tilde && (token(b[i]) & (ANY - SLASH - DOT)) != 0) || (b[i] == '/' && i + 1 < w.path_end && b[i + 1] == '/') { is_raw = false }
 	}
 	if is_raw { urlast.answer.set_range(mut out, urlast.answer.PATHNAME, w.path, w.path_end); return 0 }
 	let from: u64 = w.c.units
@@ -698,7 +693,8 @@ priv fn program(b: [u8], list: Vec<Segment>, mut w: Work, mut out: [u32], mut te
 }
 
 /// Answers the template `b`, `units` long as a JS string, and compiles it. Returns the flags.
-pub fn compile(b: [u8], units: u64, mut out: [u32], mut text: [u8]) -> u32 {
+/// `is_tree`: answers the nodes of `syntax.blood` too, written after the program.
+pub fn compile(b: [u8], units: u64, is_tree: bool, mut out: [u32], mut text: [u8]) -> u32 {
 	urlast.answer.open(mut out)
 	let w = Work { decls: Vec.new(), lists: Vec.new(), spans: Vec.new() }
 	let start: u64 = origin(b, mut w, mut out, mut text)
@@ -714,9 +710,7 @@ pub fn compile(b: [u8], units: u64, mut out: [u32], mut text: [u8]) -> u32 {
 	let at: u64 = urlast.answer.BODY + 4 * w.nodes
 	check_names(mut w, mut out, mut text, mut at)
 	let flags: u32 = if w.is_dynamic { urlast.answer.IS_DYNAMIC } else { 0 }
-	let nodes: u64 = w.nodes
 	if units > urlast.tree.MAX_UNITS {
-		nodes = 0
 		flags = 0
 		w.log.count = 0
 		fail_at(mut w, mut out, mut text, .TooLong, 0, 0)
@@ -744,7 +738,11 @@ pub fn compile(b: [u8], units: u64, mut out: [u32], mut text: [u8]) -> u32 {
 	let bound: u64 = program(b, list, mut w, mut out, mut text, mut at)
 	if w.hash + 1 < b.len { flags = flags | urlast.url.fragment(b, b.len, w.hash, mut out, mut text, mut w.c) }
 	urlast.answer.set_range(mut out, urlast.answer.ERRORS, w.log.at, w.log.count)
-	urlast.answer.set_range(mut out, urlast.answer.NODES, urlast.answer.BODY, nodes)
+	if is_tree {
+		let pen = urlast.syntax.Pen { at: at }
+		if units <= urlast.tree.MAX_UNITS { urlast.syntax.template(b, urlast.answer.BODY, w.nodes, w.path, w.path_end, w.hash, mut out, mut pen) }
+		urlast.answer.set_range(mut out, urlast.answer.NODES, at, pen.count)
+	}
 	urlast.answer.set_range(mut out, urlast.answer.BOUNDS, bound, 1024 + 32 * w.c.at)
 	out[urlast.answer.FLAGS] = flags
 	out[urlast.answer.TEXT_BYTES] = w.c.at.to_u32()

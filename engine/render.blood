@@ -63,62 +63,63 @@ priv fn paint(mut out: [u16], mut p: Pen, color: u32) {
 	put(mut out, mut p, 109)
 }
 
-/// Color of an expression.
+/// Words of a node, see `syntax.blood`.
+const NODE: u64 = 4
+
+/// Color of a category.
 @inline(never)
-priv fn color_of(code: u32) -> u32 {
-	match code {
-		0 => RESET,
-		35 | 38 | 44 | 47 | 58 | 59 | 63 | 243 => 90,
-		42 | 250 => 91,
-		203 | 254 => 92,
-		244 => 93,
-		201 | 245 => 94,
-		202 | 246 => 95,
-		251 => 96,
-		46 | 61 => 97,
-		200 => 34,
-		252 => 36,
-		253 => 33,
+priv fn color_of(category: u32) -> u32 {
+	match category {
+		32 => 90,
+		4 | 18 => 91,
+		28 | 33 | 35 => 92,
+		12 => 93,
+		8 | 11 => 94,
+		9 => 95,
+		3 | 16 => 96,
+		24 => 34,
+		25 | 34 => 36,
+		40 => 33,
 		_ => WHITE,
 	}
 }
 
-/// Name of an expression or a type in the table. Empty when the code has none.
+/// Name of a category: the `type` of the node, or the field that holds it.
 @inline(never)
-priv fn name_of(code: u32) -> [u8] {
-	match code {
-		0 => b"None",
-		35 => b"Hash",
-		38 => b"Ampersand",
-		44 => b"Comma",
-		46 => b"TypeAnnotation",
-		47 => b"Slash",
-		58 => b"Colon",
-		59 => b"Semicolon",
-		61 | 203 => b"Default",
-		63 => b"Query",
-		91 => b"LeftBracket",
-		93 => b"RightBracket",
-		126 => b"Not",
-		200 => b"Dynamic",
-		201 => b"DynamicCatchAll",
-		202 => b"DynamicOptionalCatchAll",
-		239 => b"Array",
-		240 => b"Enum",
-		243 => b"Separator",
-		244 => b"Port",
-		245 => b"Hostname",
-		246 => b"Protocol",
-		247 => b"Boolean",
-		248 => b"String",
-		249 => b"Number",
-		250 => b"Wildcard",
-		251 => b"Path",
-		252 => b"Variable",
-		253 => b"Fragment",
-		254 => b"Parameter",
-		255 => b"Type",
-		_ => b"",
+priv fn category_name(category: u32) -> [u8] {
+	match category {
+		3 => b"Literal",
+		4 => b"Invalid",
+		8 => b"Authority",
+		9 => b"Scheme",
+		10 => b"Userinfo",
+		11 => b"Host",
+		12 => b"Port",
+		16 => b"Path",
+		17 => b"PathSegment",
+		18 => b"Wildcard",
+		24 => b"Parameter",
+		25 | 34 => b"Name",
+		26 => b"TypeAnnotation",
+		27 => b"Member",
+		28 => b"Default",
+		32 => b"Query",
+		33 => b"QueryPair",
+		35 => b"Value",
+		_ => b"Fragment",
+	}
+}
+
+/// Name of a type in the table.
+@inline(never)
+priv fn type_name(value_type: u32) -> [u8] {
+	match value_type {
+		urlast.syntax.STRING => b"string",
+		urlast.syntax.NUMBER => b"number",
+		urlast.syntax.BOOLEAN => b"boolean",
+		urlast.syntax.ARRAY => b"array",
+		urlast.syntax.ENUM => b"enum",
+		_ => b"-",
 	}
 }
 
@@ -148,52 +149,45 @@ priv fn descend(nodes: [u32], i: u64, mut stack: [u32], mut open: u64) -> u64 {
 	while open > 0 && stack[open - 1] == 0 { open -= 1 }
 	if open > 0 { stack[open - 1] -= 1 }
 	let depth: u64 = open
-	if urlast.tree.children(nodes, i) > 0 {
-		stack[open] = nodes[urlast.tree.NODE * i + 3]
+	if nodes[NODE * i + 3] > 0 {
+		stack[open] = nodes[NODE * i + 3]
 		open += 1
 	}
 	depth
 }
 
 const COLUMNS: u64 = 7
-const HEADERS: [[u8]; 7] = [b"Id", b"Symbol", b"Expression", b"Type", b"Optional", b"Start", b"End"]
+const HEADERS: [[u8]; 7] = [b"Id", b"Symbol", b"Node", b"Type", b"Optional", b"Start", b"End"]
 
 /// One row of the table, with the text of its node.
-priv struct Row { depth: u64, id: u32, kind: u32, value_type: u32, optional: bool, start: u32, end: u32 }
+priv struct Row { depth: u64, id: u32, category: u32, value_type: u32, optional: bool, start: u32, end: u32 }
 
 priv fn row(nodes: [u32], i: u64, depth: u64) -> Row {
-	let at: u64 = urlast.tree.NODE * i
+	let at: u64 = NODE * i
 	let head: u32 = nodes[at]
-	Row { depth: depth, id: (head & 255) + 1, kind: (head >> 8) & 255, value_type: (head >> 16) & 255, optional: ((head >> 24) & 1) == 1, start: nodes[at + 1], end: nodes[at + 2] }
+	let category: u32 = head & 255
+	// The same flag of a type tells that it has a list.
+	let optional: bool = category == urlast.syntax.PARAMETER && (head & urlast.syntax.OPTIONAL) != 0
+	Row { depth: depth, id: i.to_u32() + 1, category: category, value_type: (head >> 8) & 255, optional: optional, start: nodes[at + 1], end: nodes[at + 2] }
 }
 
-@inline(never)
-priv fn content(input: [u16], r: Row) -> [u16] {
-	let end: u64 = std.num.min(r.end.to_u64(), input.len)
-	input[std.num.min(r.start.to_u64(), end)..end]
-}
+priv fn content(input: [u16], r: Row) -> [u16] { input[r.start.to_u64()..r.end.to_u64()] }
 
 @inline(never)
 priv fn cell_width(input: [u16], r: Row, column: u64) -> u64 {
 	match column {
 		0 => digits(r.id),
 		1 => visible(content(input, r)) + if r.depth > 0 { 2 * r.depth + 1 } else { 0 },
-		2 => std.num.max(expression_name(r.kind).len, 1),
-		3 => std.num.max(name_of(r.value_type).len, 1),
+		2 => category_name(r.category).len,
+		3 => type_name(r.value_type).len,
 		4 => if r.optional { 3 } else { 1 },
 		5 => digits(r.start),
 		_ => digits(r.end),
 	}
 }
 
-@inline(never)
-priv fn expression_name(code: u32) -> [u8] {
-	let name = name_of(code)
-	if name.len == 0 { b"Unknown" } else { name }
-}
-
 priv fn symbol(input: [u16], r: Row, mut out: [u16], mut p: Pen) {
-	paint(mut out, mut p, color_of(r.kind))
+	paint(mut out, mut p, color_of(r.category))
 	if r.depth > 0 {
 		repeat(mut out, mut p, SPACE, 2 * (r.depth - 1))
 		put(mut out, mut p, 0x2514)
@@ -208,53 +202,32 @@ priv fn cell(input: [u16], r: Row, column: u64, mut out: [u16], mut p: Pen) {
 	match column {
 		0 => decimal(mut out, mut p, r.id),
 		1 => symbol(input, r, mut out, mut p),
-		2 => ascii(mut out, mut p, expression_name(r.kind)),
-		3 => {
-			let name = name_of(r.value_type)
-			if name.len == 0 { put(mut out, mut p, 45) } else { ascii(mut out, mut p, name) }
-		},
+		2 => ascii(mut out, mut p, category_name(r.category)),
+		3 => ascii(mut out, mut p, type_name(r.value_type)),
 		4 => if r.optional { ascii(mut out, mut p, b"Yes") } else { put(mut out, mut p, 45) },
 		5 => decimal(mut out, mut p, r.start),
 		_ => decimal(mut out, mut p, r.end),
 	}
 }
 
-/// Whether the roots with text follow each other, so that one pass over them finds the root of each unit.
-priv fn in_order(nodes: [u32]) -> bool {
-	let last: u32 = 0
-	let root: u64 = 0
-	while root < urlast.tree.count(nodes) {
-		let start: u32 = nodes[urlast.tree.NODE * root + 1]
-		let end: u32 = nodes[urlast.tree.NODE * root + 2]
-		if start < end {
-			if start < last { return false }
-			last = end
-		}
-		root = urlast.tree.after(nodes, root)
+/// The node after `i` and all that it holds.
+priv fn after(nodes: [u32], i: u64) -> u64 {
+	let next: u64 = i
+	let pending: u64 = 1
+	while pending > 0 {
+		pending = pending - 1 + nodes[NODE * next + 3].to_u64()
+		next += 1
 	}
-	true
+	next
 }
 
-/// Writes every unit of the input in the color of the first root that holds it.
+/// Writes every unit of the input in the color of the root that holds it. The roots come in text order.
 priv fn colored(nodes: [u32], input: [u16], mut out: [u16], mut p: Pen) {
-	let total: u64 = urlast.tree.count(nodes)
-	let is_ordered: bool = in_order(nodes)
 	let root: u64 = 0
 	for i: u64 in 0..input.len {
-		let color: u32 = WHITE
-		if !is_ordered { root = 0 }
-		while root < total {
-			let start: u64 = nodes[urlast.tree.NODE * root + 1].to_u64()
-			let end: u64 = nodes[urlast.tree.NODE * root + 2].to_u64()
-			if i >= start && i < end {
-				color = color_of(urlast.tree.expression(nodes, root))
-				break
-			}
-			// The next root with text can only hold a later unit.
-			if is_ordered && start < end && i < start { break }
-			root = urlast.tree.after(nodes, root)
-		}
-		paint(mut out, mut p, color)
+		while NODE * root < nodes.len && nodes[NODE * root + 2].to_u64() <= i { root = after(nodes, root) }
+		let is_inside: bool = NODE * root < nodes.len && nodes[NODE * root + 1].to_u64() <= i
+		paint(mut out, mut p, if is_inside { color_of(nodes[NODE * root] & 255) } else { WHITE })
 		put(mut out, mut p, input[i])
 		paint(mut out, mut p, RESET)
 	}
@@ -262,7 +235,7 @@ priv fn colored(nodes: [u32], input: [u16], mut out: [u16], mut p: Pen) {
 
 /// Writes the table of the nodes and the colored input. `stack` has a word for each node. Returns the units needed.
 pub fn table(nodes: [u32], input: [u16], mut stack: [u32], mut out: [u16]) -> u32 {
-	let total: u64 = urlast.tree.count(nodes)
+	let total: u64 = nodes.len / NODE
 	let widths: [u64; 7] = [0u64; 7]
 	let line: u64 = 2 * (COLUMNS - 1)
 	let open: u64 = 0

@@ -1,5 +1,4 @@
 import { Analyze } from '../src'
-import { AST } from '../src'
 import { expect, describe, it } from 'bun:test'
 
 describe('Controller: Analyze (Utils)', () => {
@@ -22,11 +21,5 @@ describe('Controller: Analyze (Utils)', () => {
     const template = Analyze.create('/users/[id]')
     const withBase = Analyze.create('/users/99', template)
     expect(withBase.base).toBe(template)
-  })
-
-  it('should accept constructor options with a pre-built AST', () => {
-    const ast = new AST('/prebuilt')
-    const analyzer = new Analyze('/prebuilt', { ast })
-    expect(analyzer.ast).toBe(ast)
   })
 })

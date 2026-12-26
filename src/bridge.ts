@@ -1,6 +1,5 @@
-import type { Node } from './api'
 import type { ParseMode } from './types/ast'
-import type { EngineExports, ErrorFields, Handle, Holder, LoadedTree, Pairs, TemplateFacts, TreeFacts, TreeParts, Value, WasmInput } from './types/engine'
+import type { EngineExports, ErrorFields, Handle, Holder, LoadedBuffer, Pairs, Records, TemplateFacts, Value, WasmInput } from './types/engine'
 
 /** What a request can ask for besides the origin and the pathname. */
 export const Want = { Params: 1, Search: 2, Static: 4, Fragment: 8 } as const
@@ -11,16 +10,12 @@ export const Field = { Protocol: 0, Hostname: 1, Port: 2, Pathname: 3, Fragment:
 /** First header word of each section, as in `engine/answer.blood`. */
 export const Section = { Params: 12, Search: 14, Static: 16, Errors: 18, Nodes: 20, Names: 22, Program: 24, SearchErrors: 26, Bounds: 28 } as const
 
-const Flag = { Dynamic: 256, Fragment: 1024, ParamsRefused: 2048, SearchRefused: 4096 } as const
+const Flag = { Dynamic: 256, Fragment: 1024, ParamsRefused: 2048, SearchRefused: 4096, Narrow: 16384 } as const
 const Refusal = { Params: 32, Search: 40 } as const
-const Room = { Words: 0, Text: 1, CompileWords: 2, CompileText: 3, Save: 4, Load: 5, Parts: 6, Json: 7 } as const
+const Room = { Words: 0, Text: 1, CompileWords: 2, CompileText: 3, Save: 4, Load: 5, TreeWords: 6 } as const
 
-/** Forms of a buffer, as in `engine/tree.blood`. The last three are an `Analyze`, by its mode. */
-export const Form = { nodes: 0, tree: 1, unset: 2, url: 3, template: 4 } as const
-const modes: Record<number, ParseMode> = { [Form.url]: 'url', [Form.template]: 'template' }
-
-/** Steps of a JSON, as in `engine/json.blood`. */
-const Step = { Nothing: 0, Object: 1, List: 2, Word: 3, Number: 4, Input: 5, Slice: 6, Property: 7, Label: 8 } as const
+/** Modes of a buffer, as in `engine/tree.blood`. */
+const modes = { url: 2, template: 4 } as const
 
 /** Bytes of the input buffer of a new instance. */
 const FIRST_INPUT = 4096
@@ -31,13 +26,28 @@ const HANDLE_BYTES = 64 * 1024 * 1024
 const NODE_WORDS = 4
 /** Serial of an engine without an answer. A holder that never asked has 0. */
 const NO_ANSWER = -1
+const NO_WORDS = new Int32Array()
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 /** Decodes short texts in half the time of a `TextDecoder`. Browsers do not have it. */
-const NodeBuffer = (globalThis as { Buffer?: typeof Buffer }).Buffer
+/** Methods of `Buffer` in Node.js and Bun that its types leave out. */
+interface FastBuffer extends Buffer {
+  utf8Write(text: string, offset: number, length: number): number
+  utf8Slice(from: number, to: number): string
+  latin1Slice(from: number, to: number): string
+}
 
-type Numbers = Uint8Array | Uint16Array | Uint32Array
+const NodeBuffer = (globalThis as unknown as { Buffer?: { from(buffer: ArrayBufferLike): FastBuffer; prototype: FastBuffer } }).Buffer
+
+/** Lengths that `utf8Write` copies faster than `encodeInto`: some in Node.js, none in Bun. */
+const FAST_WRITE = 33
+const fastWriteEnd = typeof NodeBuffer?.prototype.utf8Write === 'function' && !('Bun' in globalThis) ? 512 : 0
+
+/** Asks for the text of an answer as Latin-1 when it fits, which `Buffer` reads faster than UTF-8. */
+const NARROW = typeof NodeBuffer?.prototype.latin1Slice === 'function' ? 16 : 0
+
+type Numbers = Uint8Array | Uint16Array | Uint32Array | Int32Array
 
 /** `true` once the engine runs. */
 export let isWasmAvailable = false
@@ -96,7 +106,14 @@ export class Answer {
   /** Valid as long as the answer. */
   pairs(): Pairs {
     const { words, input, text } = this
-    return { words: words.subarray(words[Section.Search], words[Section.Search + 1]), input, text }
+    return { words, from: words[Section.Search]!, to: words[Section.Search + 1]!, input, text }
+  }
+
+  /** The same in a copy, which stays valid. */
+  keptPairs(): Pairs {
+    const { words, from, to, input, text } = this.pairs()
+    if (from === to) return { words: NO_WORDS, from: 0, to: 0, input, text }
+    return { words: words.slice(from, to), from: 0, to: to - from, input, text }
   }
 
   /** Values of a request, under the names that the template declares. */
@@ -123,13 +140,10 @@ export class Answer {
     return values
   }
 
-  tree(): TreeFacts {
-    const first = this.words[Section.Nodes]!
-    return {
-      records: this.words.slice(first, first + NODE_WORDS * this.words[Section.Nodes + 1]!),
-      errors: this.errors(Section.Errors),
-      isDynamic: this.isDynamic(),
-    }
+  /** The records of the nodes, valid as long as the answer. */
+  records(): Records {
+    const from = this.words[Section.Nodes]!
+    return { words: this.words, from, to: from + NODE_WORDS * this.words[Section.Nodes + 1]! }
   }
 
   private slice(at: number): string {
@@ -157,7 +171,7 @@ class Engine {
   held = 0
   private memory = new Uint8Array()
   private inputView = this.memory
-  private buffer: Buffer | undefined
+  private buffer: FastBuffer | undefined
   private input = 0
   private capacity = 0
   private out = 0
@@ -180,56 +194,60 @@ class Engine {
     this.put(input)
     const { pointer, words, bytes } = handle
     const flags = this.exports.ua_request(this.input, this.capacity, this.written, input.length, pointer, words, pointer + words * 4, bytes,
-      want, this.out, this.words, this.text, this.textBytes)
+      want | NARROW, this.out, this.words, this.text, this.textBytes)
     this.keep(flags, input, template.id, want)
   }
 
   read(input: string, want: number): void {
     this.put(input)
-    const flags = this.exports.ua_read(this.input, this.capacity, this.written, input.length, want, this.out, this.words, this.text, this.textBytes)
+    const flags = this.exports.ua_read(this.input, this.capacity, this.written, input.length, want | NARROW, this.out, this.words, this.text, this.textBytes)
     this.keep(flags, input, 0, want)
-  }
-
-  tree(input: string): TreeFacts {
-    this.put(input)
-    const flags = this.exports.ua_tree(this.input, this.capacity, this.written, input.length, this.out, this.words, this.text, this.textBytes)
-    this.keep(flags, input, 0, 0)
-    return this.answer.tree()
   }
 
   /** Compiles a template. With `isKept` its program stays in memory for requests. */
   compile(input: string, isKept: boolean): { facts: TemplateFacts; handle?: Handle } {
     this.put(input)
-    const { exports } = this
-    const words = this.room(Room.CompileWords, this.written)
-    const bytes = this.room(Room.CompileText, this.written)
-    const out = this.allocate(words * 4)
-    const text = this.allocate(bytes)
-    exports.ua_open(out, words, this.secret)
-    const flags = exports.ua_compile(this.input, this.capacity, this.written, input.length, out, words, text, bytes)
-    this.refresh()
-    const answer = new Answer(new Int32Array(this.memory.buffer, out, words), new Float64Array())
-    this.fill(answer, flags, input, text)
-    const header = answer.words.slice(0, Section.Bounds + 2)
-    const names = header[Section.Names]!
-    const facts: TemplateFacts = {
-      ...answer.tree(),
-      fields: Object.values(Field).map((field) => answer.field(field)),
-      names: answer.names(names, names + 2 * header[Section.Names + 1]!).map(intern),
-      params: answer.names(header[Section.Params]!, header[Section.Params + 1]!),
-      pairs: { ...answer.pairs(), words: answer.pairs().words.slice() },
-      searchErrors: answer.errors(Section.SearchErrors),
-      text: answer.text,
-    }
-    const handle = isKept ? this.store(out + 4 * header[Section.Program]!, header[Section.Program + 1]!, text, header[1]!) : undefined
-    exports.blood_free(out, words * 4)
-    exports.blood_free(text, bytes)
-    if (handle && (header[Section.Bounds]! > this.wordBound || header[Section.Bounds + 1]! > this.textBound)) {
-      this.wordBound = Math.max(this.wordBound, header[Section.Bounds]!)
-      this.textBound = Math.max(this.textBound, header[Section.Bounds + 1]!)
+    const { wordBound, textBound, facts, handle } = this.apart(input, Room.CompileWords, Room.CompileText, (...buffers) =>
+      this.exports.ua_compile(this.input, this.capacity, this.written, input.length, 0, ...buffers), (answer, out, text) => {
+      const header = answer.words
+      const wordBound = header[Section.Bounds]!
+      const textBound = header[Section.Bounds + 1]!
+      const names = header[Section.Names]!
+      const facts: TemplateFacts = {
+        errors: answer.errors(Section.Errors),
+        isDynamic: answer.isDynamic(),
+        fields: Object.values(Field).map((field) => answer.field(field)),
+        names: answer.names(names, names + 2 * header[Section.Names + 1]!).map(intern),
+        params: answer.names(header[Section.Params]!, header[Section.Params + 1]!),
+        pairs: answer.keptPairs(),
+        searchErrors: answer.errors(Section.SearchErrors),
+        text: answer.text,
+      }
+      const handle = isKept ? this.store(out + 4 * header[Section.Program]!, header[Section.Program + 1]!, text, header[1]!) : undefined
+      return { wordBound, textBound, facts, handle }
+    })
+    if (handle && (wordBound > this.wordBound || textBound > this.textBound)) {
+      this.wordBound = Math.max(this.wordBound, wordBound)
+      this.textBound = Math.max(this.textBound, textBound)
       this.resize(this.capacity)
     }
     return { facts, handle }
+  }
+
+  /** Parses a URL, or a template, into the nodes that `read` finds in the answer. */
+  tree<Result>(input: string, mode: ParseMode, read: (answer: Answer) => Result): Result {
+    this.put(input)
+    return mode === 'url'
+      ? this.apart(input, Room.TreeWords, Room.Text, (...buffers) =>
+        this.exports.ua_tree(this.input, this.capacity, this.written, input.length, ...buffers), read)
+      : this.apart(input, Room.TreeWords, Room.CompileText, (...buffers) =>
+        this.exports.ua_compile(this.input, this.capacity, this.written, input.length, 1, ...buffers), read)
+  }
+
+  /** A text without its escapes, or as it is when one is malformed. */
+  unescaped(text: string): string {
+    this.put(text)
+    return this.decode(this.text, this.text + this.exports.ua_decode(this.input, this.written, this.text, this.textBytes))
   }
 
   release({ pointer, words, bytes }: Handle): void {
@@ -237,70 +255,29 @@ class Engine {
     this.held -= words * 4 + bytes
   }
 
-  isDynamic(nodes: Node[]): boolean {
-    return this.lend([pack(nodes)], this.exports.ua_dynamic) === 1
+  save(input: string, mode: ParseMode | undefined, base: Uint8Array = new Uint8Array()): Uint8Array {
+    const source = encoder.encode(input)
+    return this.lend([source, base], (text, textLength, bytes, bytesLength) =>
+      this.collect(Uint8Array, this.room(Room.Save, source.length + base.length), (out, room) =>
+        this.exports.ua_save(text!, textLength!, mode ? modes[mode] : 0, bytes!, bytesLength!, out, room)))
   }
 
-  find(nodes: Node[], input: string, name: string): number {
-    return this.lend([pack(nodes), widen(input), widen(name)], this.exports.ua_find) | 0
-  }
-
-  kind(nodes: Node[], expression: number, position: number): number {
-    return this.lend([pack(nodes)], (at, length) => this.exports.ua_kind(at!, length!, expression, position)) | 0
-  }
-
-  value(nodes: Node[], index: number): number {
-    return this.lend([pack(nodes)], (at, length) => this.exports.ua_value(at!, length!, index)) | 0
-  }
-
-  parts(nodes: Node[]): TreeParts {
-    const words = new Int32Array(this.lend([pack(nodes)], (...slices) =>
-      this.collect(Uint32Array, this.room(Room.Parts, 0, nodes.length), (out, length) => this.exports.ua_parts(...slices, out, length))).buffer)
+  /** Positions of what a buffer holds, or `undefined` when it ends too soon. */
+  load(bytes: Uint8Array): LoadedBuffer | undefined {
+    const words = this.lend([bytes], (...slices) =>
+      this.collect(Uint32Array, this.room(Room.Load, bytes.length), (out, length) => this.exports.ua_load(...slices, out, length)))
+    if (words.length === 0) return undefined
+    const mode = words[2]
     return {
-      protocol: words[0]!,
-      hostname: words[1]!,
-      port: words[2]!,
-      query: words[3]!,
-      fragment: words[4]!,
-      path: words.subarray(words[5], words[5]! + words[6]!),
+      input: [words[0]!, words[1]!],
+      mode: mode === modes.url ? 'url' : mode === modes.template ? 'template' : undefined,
+      base: words[4] === 0 ? undefined : [words[3]!, words[4]!],
     }
   }
 
-  /** The JSON of the nodes, grouped by layer, or of the first node alone. The engine decides every field. */
-  json(nodes: Node[], input: string, isTree: boolean, isReadable: boolean): unknown {
-    const steps = this.lend([pack(nodes)], (...slices) =>
-      this.collect(Uint32Array, this.room(Room.Json, 0, nodes.length), (out, length) =>
-        this.exports.ua_json(...slices, isTree ? 1 : 0, isReadable ? 1 : 0, out, length)))
-    return assemble(new Int32Array(steps.buffer), nodes, input)
-  }
-
-  /** The name that the engine gives to a code or to a word of the JSON. Empty: none. */
-  name(kind: 'ua_label' | 'ua_word', code: number): string {
-    return this.lend([new Uint8Array(64)], (out, length) => {
-      const bytes = this.exports[kind](code, out!, length!)
-      return decoder.decode(this.memory.subarray(out, out! + bytes))
-    })
-  }
-
-  save(nodes: Node[], input: string, form: number, base: Uint8Array = new Uint8Array()): Uint8Array {
-    const source = encoder.encode(input)
-    return this.lend([pack(nodes), source, base], (records, length, text, textLength, bytes, bytesLength) =>
-      this.collect(Uint8Array, this.room(Room.Save, source.length + base.length, nodes.length), (out, room) =>
-        this.exports.ua_save(records!, length!, text!, textLength!, form, bytes!, bytesLength!, out, room)))
-  }
-
-  load(bytes: Uint8Array, form: number): LoadedTree | undefined {
-    return unpack(this.lend([bytes], (...slices) =>
-      this.collect(Uint32Array, this.room(Room.Load, bytes.length), (out, length) => this.exports.ua_load(...slices, form, out, length))))
-  }
-
-  loadNodes(bytes: Uint8Array, offset: number, roots: number): LoadedTree | undefined {
-    return unpack(this.lend([bytes], (...slices) =>
-      this.collect(Uint32Array, this.room(Room.Load, bytes.length), (out, length) => this.exports.ua_load_nodes(...slices, offset, roots, out, length))))
-  }
-
-  table(nodes: Node[], input: string): string {
-    return narrow(this.lend([pack(nodes), widen(input), new Uint32Array(nodes.length)], (...slices) =>
+  /** The nodes and the input as a colored table. */
+  table(records: Int32Array, input: string): string {
+    return narrow(this.lend([records, widen(input), new Uint32Array(records.length / NODE_WORDS)], (...slices) =>
       this.collect(Uint16Array, 1024, (out, length) => this.exports.ua_table(...slices, out, length))))
   }
 
@@ -328,12 +305,47 @@ class Engine {
         return
       }
     }
+    if (units >= FAST_WRITE && units <= fastWriteEnd && 3 * units <= this.capacity) {
+      this.written = this.buffer!.utf8Write(input, this.input, this.capacity)
+      return
+    }
     let { read, written } = encoder.encodeInto(input, this.inputView)
     for (let capacity = units; read < units; capacity = 3 * units) {
       if (capacity > this.capacity) this.resize(capacity)
       ;({ read, written } = encoder.encodeInto(input, this.inputView))
     }
     this.written = written
+  }
+
+  /** Runs a call that may need larger buffers than those of the requests: with those when they suffice, else with buffers freed after `read`. */
+  private apart<Result>(
+    input: string,
+    wordRoom: number,
+    textRoom: number,
+    call: (...buffers: number[]) => number,
+    read: (answer: Answer, out: number, text: number) => Result
+  ): Result {
+    const { exports } = this
+    const words = this.room(wordRoom, this.written)
+    const bytes = this.room(textRoom, this.written)
+    if (words <= this.words && bytes <= this.textBytes) {
+      this.serial = NO_ANSWER
+      const flags = call(this.out, this.words, this.text, this.textBytes)
+      this.refresh()
+      this.fill(this.answer, flags, input, this.text)
+      return read(this.answer, this.out, this.text)
+    }
+    const out = this.allocate(words * 4)
+    const text = this.allocate(bytes)
+    exports.ua_open(out, words, this.secret)
+    const flags = call(out, words, text, bytes)
+    this.refresh()
+    const answer = new Answer(new Int32Array(this.memory.buffer, out, words), new Float64Array())
+    this.fill(answer, flags, input, text)
+    const result = read(answer, out, text)
+    exports.blood_free(out, words * 4)
+    exports.blood_free(text, bytes)
+    return result
   }
 
   /** Makes the live answer the one just written. */
@@ -348,12 +360,12 @@ class Engine {
     const bytes = answer.words[1]!
     answer.flags = flags
     answer.input = this.written === input.length ? input : input.toWellFormed()
-    answer.text = bytes === 0 ? '' : this.decode(text, text + bytes)
+    answer.text = bytes === 0 ? '' : (flags & Flag.Narrow) !== 0 ? this.buffer!.latin1Slice(text, text + bytes) : this.decode(text, text + bytes)
   }
 
   /** A text that the engine wrote, which is always well-formed UTF-8. */
   private decode(from: number, to: number): string {
-    return this.buffer?.toString('utf8', from, to) ?? decoder.decode(this.memory.subarray(from, to))
+    return NARROW !== 0 ? this.buffer!.utf8Slice(from, to) : decoder.decode(this.memory.subarray(from, to))
   }
 
   /** Copies a program and its text into one block that stays. */
@@ -483,7 +495,7 @@ export class Template {
 }
 
 /** Parses a template without keeping it for requests. */
-export function readTemplate(input: string): TreeFacts {
+export function readTemplate(input: string): TemplateFacts {
   return guard((current) => current.compile(input, false).facts)
 }
 
@@ -514,15 +526,6 @@ export function read(input: string, want: number, holder: Holder): Answer {
   }
   holder.serial = current.serial
   return current.answer
-}
-
-let labels: (string | number)[] | undefined
-let words: string[] | undefined
-
-/** Readable name of a code, or the code when it has none. */
-function label(code: number): string | number {
-  labels ??= Array.from({ length: 256 }, (_, index) => guard((current) => current.name('ua_label', index)) || index)
-  return labels[code] ?? code
 }
 
 /**
@@ -596,7 +599,7 @@ function recover(error: unknown): unknown {
 
 function ready(): Engine {
   if (engine !== undefined) return engine
-  throw new Error('The url-ast engine is not ready. Call `await initWasm()` before the first parse.', { cause: failure })
+  throw new Error('The url-ast engine is not ready. Call `await initWasm()` before the first parse; in a browser, pass it the address of `wasm_bg.wasm`.', { cause: failure })
 }
 
 /** The same text as a string that runtimes already know as a key: writing it to an object is faster. */
@@ -604,93 +607,10 @@ function intern(name: string): string {
   return Object.keys({ [name]: 0 })[0]!
 }
 
-/** Builds the value that the steps describe. */
-function assemble(steps: Int32Array, nodes: Node[], input: string): unknown {
-  const names = words ??= readWords()
-  let at = 0
-  const property = (operand: number) => nodes[steps[at++]!]![names[operand] as keyof Node]
-  const next = (): unknown => {
-    const step = steps[at++]!
-    const operand = step >>> 4
-    switch (step & 15) {
-    case Step.Object: {
-      const object: Record<string, unknown> = {}
-      for (let index = 0; index < operand; index++) {
-        const name = names[steps[at++]!]!
-        object[name] = next()
-      }
-      return object
-    }
-    case Step.List: {
-      const list: unknown[] = []
-      for (let index = 0; index < operand; index++) list.push(next())
-      return list
-    }
-    case Step.Word: return names[operand]
-    case Step.Number: return steps[at++]
-    case Step.Input: return input
-    case Step.Slice: return input.slice(steps[at++], steps[at++])
-    case Step.Property: return property(operand)
-    case Step.Label: return label(property(operand) as number)
-    default: return undefined
-    }
-  }
-  return next()
-}
-
-/** The words of the JSON, which end at the first empty one. */
-function readWords(): string[] {
-  const list: string[] = []
-  for (let word; (word = guard((current) => current.name('ua_word', list.length))) !== '';) list.push(intern(word))
-  return list
-}
-
-/** Node records in document order. */
-function pack(nodes: Node[]): Uint32Array {
-  const records = new Uint32Array(NODE_WORDS * nodes.length)
-  let at = 0
-  for (const { id, expression, type, optional, start, end, body } of nodes) {
-    records[at++] = (id & 255) | (expression & 255) << 8 | (type & 255) << 16 | (optional ? 1 << 24 : 0)
-    records[at++] = start
-    records[at++] = end
-    records[at++] = body.length
-  }
-  return records
-}
-
-/** Builds the tree of node records with `make`. */
-export function build(records: Int32Array, make: (id: number, expression: number, start: number, end: number, type: number, isOptional: boolean) => Node): Node[] {
-  let at = 0
-  const next = (): Node => {
-    const head = records[at]!
-    const node = make(head & 255, (head >> 8) & 255, records[at + 1]!, records[at + 2]!, (head >> 16) & 255, head >> 24 === 1)
-    const children = records[at + 3]!
-    at += NODE_WORDS
-    for (let index = 0; index < children; index++) node.body.push(next())
-    return node
-  }
-  const roots: Node[] = []
-  while (at < records.length) roots.push(next())
-  return roots
-}
-
-function unpack(output: Uint32Array): LoadedTree | undefined {
-  if (output.length === 0) return undefined
-  const words = new Int32Array(output.buffer)
-  return {
-    records: words.subarray(words[1], words[1]! + NODE_WORDS * words[2]!),
-    isDynamic: words[8] === 1,
-    input: [words[3]!, words[4]!],
-    mode: modes[words[5]!],
-    base: words[10] === 1 ? [words[6]!, words[7]!] : undefined,
-    end: words[9]!,
-  }
-}
-
 /** Search parameters by name. The engine says whether a name comes for the first time (0), the second (1) or later (2). */
-export function collect({ words, input, text }: Pairs): Map<string, string | string[]> {
+export function collect({ words, from, to, input, text }: Pairs): Map<string, string | string[]> {
   const params = new Map<string, string | string[]>()
-  for (let at = 0; at < words.length; at += 5) {
+  for (let at = from; at < to; at += 5) {
     const head = words[at]!
     const name = (head & 1 ? text : input).slice(words[at + 1], words[at + 2])
     const value = (head & 2 ? text : input).slice(words[at + 3], words[at + 4])

@@ -10,6 +10,6 @@ export function useReader() {
 	return (template: string, url: string) => {
 		if (!engine.value) return
 		const reading = evaluate(engine.value, template, url)
-		return { links: connect(reading, template), mistake: reading.mistakes[0] }
+		return { links: connect(reading), mistake: reading.mistakes[0] }
 	}
 }

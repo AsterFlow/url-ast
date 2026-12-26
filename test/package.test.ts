@@ -52,7 +52,7 @@ describe('The Node entry', () => {
     await writeFile(file, 'WebAssembly.Module = class { constructor() { throw new Error(\'blocked\') } }\n' +
       'const { Analyze, isWasmAvailable } = await import(\'url-ast\')\n' +
       'try { new Analyze(\'/a\').getPathname() } catch (error) { console.log(isWasmAvailable, error.message, error.cause.message) }')
-    expect(node(file).stdout).toBe('false The url-ast engine is not ready. Call `await initWasm()` before the first parse. blocked')
+    expect(node(file).stdout).toBe('false The url-ast engine is not ready. Call `await initWasm()` before the first parse; in a browser, pass it the address of `wasm_bg.wasm`. blocked')
   })
 })
 

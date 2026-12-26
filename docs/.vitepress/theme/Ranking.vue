@@ -24,8 +24,9 @@ const VERSIONS: Record<string, string> = {
 	'url-ast@3.0.1 (ts)': 'url-ast v3 · TS',
 }
 
+/** Bun comes first and is the one shown: the lead is larger there. */
 const cases = numbers.cases.filter(({ method, input }) => method === 'request' && !input.includes('%'))
-	.sort((a, b) => b.runtime.localeCompare(a.runtime))
+	.sort((a, b) => a.runtime.localeCompare(b.runtime))
 const picked = ref(0)
 
 const rows = computed(() => Object.entries(cases[picked.value]!.times as Record<string, number>)

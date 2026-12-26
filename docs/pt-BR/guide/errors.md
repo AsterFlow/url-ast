@@ -1,3 +1,7 @@
+---
+description: "Como achar um erro no template e tratar uma URL recusada?"
+---
+
 # Erros
 
 Depois desta página, você consegue capturar o erro de uma URL inválida e encontrar os erros nos seus próprios templates.

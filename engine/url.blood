@@ -192,6 +192,17 @@ pub const WANT_PARAMS: u32 = 1
 pub const WANT_SEARCH: u32 = 2
 pub const WANT_STATIC: u32 = 4
 pub const WANT_FRAGMENT: u32 = 8
+/// The caller can read a narrow text.
+pub const WANT_NARROW: u32 = 16
+
+/// Writes the flags and the size of the text answer.
+@inline(always)
+priv fn close(flags: u32, want: u32, mut out: [u32], mut text: [u8], c: urlast.text.Cursor) -> u32 {
+	let is_narrow: bool = (want & WANT_NARROW) != 0 && c.at > 0 && urlast.text.narrow(mut text, c)
+	out[urlast.answer.TEXT_BYTES] = if is_narrow { c.units.to_u32() } else { c.at.to_u32() }
+	out[urlast.answer.FLAGS] = if is_narrow { flags | urlast.answer.IS_NARROW } else { flags }
+	out[urlast.answer.FLAGS]
+}
 
 @inline(always)
 priv fn has_origin(b: [u8], n: u64) -> bool { n > 0 && b[0] != '/' && b[0] != '?' && b[0] != '#' && b[0] != '*' }
@@ -257,8 +268,7 @@ pub fn request(b: [u8], n: u64, units: u64, mut t: [u32], pool: [u8], want: u32,
 			if t[urlast.program.HAS_FRAGMENT] != 0 { flags = flags | urlast.answer.HAS_FRAGMENT }
 		}
 	}
-	out[urlast.answer.FLAGS] = flags
-	out[urlast.answer.TEXT_BYTES] = c.at.to_u32()
+	flags = close(flags, want, mut out, mut text, c)
 	if n != units { urlast.answer.widen(b[0..n], mut out, true) }
 	flags
 }
@@ -283,8 +293,7 @@ pub fn read(b: [u8], n: u64, units: u64, want: u32, mut out: [u32], mut text: [u
 		urlast.text.skip(b, n, mut s, urlast.text.HASH)
 		if s.i + 1 < n { flags = flags | fragment(b, n, s.i, mut out, mut text, mut c) }
 	}
-	out[urlast.answer.FLAGS] = flags
-	out[urlast.answer.TEXT_BYTES] = c.at.to_u32()
+	flags = close(flags, want, mut out, mut text, c)
 	if n != units { urlast.answer.widen(b[0..n], mut out, false) }
 	flags
 }

@@ -1,4 +1,5 @@
 ---
+description: "What does an error code mean, and how do I fix it?"
 outline: [2, 3]
 ---
 
@@ -48,6 +49,7 @@ A segment is only text or only one parameter, never both. For a URL such as `/us
 | --- | --- | --- |
 | `/users/:id-:name` | `Unexpected token ':'. A path segment or variable cannot be followed by 'Colon'.` | `/users/:id/:name` |
 | `/users/user-[id]` | `Unexpected '[' inside a segment. A segment is static text or one declaration.` | `/users/[id]` |
+| `/users/~id` | `Unexpected '~' at the start of a segment. An optional parameter is written ':~id', and '~' as text is written '%7E'.` | `/users/:~id` |
 | `/files/[...path]/edit` | `Unexpected route segment. No further path segments are allowed after a catch-all segment.` | `/files/[...path]` |
 
 The last message also appears after a `*`.

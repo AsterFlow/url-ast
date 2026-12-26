@@ -19,15 +19,14 @@ export type RemoveQueryString<Path extends string> =
     : Path
 
 /**
- * Strips what `getPathname()` strips from one segment: the annotations of a declaration, and the `~` of
- * an optional one. Static text keeps its dots (`robots.txt`, `v1.0`).
+ * Strips what `getPathname()` strips from one segment: the annotations and the `~` of a
+ * declaration. Static text keeps its dots (`robots.txt`, `v1.0`).
  */
 type SanitizeSegment<S extends string> =
   S extends `:${infer Variable}` ? `:${SanitizeVariable<Variable>}` :
   S extends `[...${string}]` | `[[...${string}]]` ? S :
   S extends `[[${infer Variable}]]` ? `[[${SanitizeVariable<Variable>}]]` :
   S extends `[${infer Variable}]` ? `[${SanitizeVariable<Variable>}]` :
-  S extends `~${infer Rest}` ? Rest :
   S
 
 /**

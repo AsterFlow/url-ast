@@ -1,3 +1,7 @@
+---
+description: "Como descrever parâmetros, valores opcionais, padrões, listas e o resto do caminho?"
+---
+
 # Templates
 
 Um template descreve o caminho, a query e o fragmento de uma URL. Esta página mostra como escrever cada parte.

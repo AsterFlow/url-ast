@@ -15,7 +15,7 @@ export function createUrlAstAdapter(): ParserAdapter {
       const request = new Analyze(input, template)
       return [request.getParams(), request.getSearchParams()]
     },
-    parse: (input) => new Analyze(input, { mode: 'url' }).ast,
+    parse: (input) => new Analyze(input, { mode: 'url' }).ast.root,
     params: (input) => new Analyze(input).getParams(),
     query: (input) => new Analyze(input, { mode: 'url' }).getSearchParams(),
     fragment: (input) => new Analyze(input, { mode: 'url' }).getFragment(),

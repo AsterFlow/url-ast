@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'bun:test'
-import { Analyze, parse, type ParsePath } from '../src'
+import { Analyze, parse, walk, type ParsePath } from '../src'
 
 /**
  * Template rules for the query and for bracket segments:
@@ -49,7 +49,11 @@ describe('Parser: colchetes', () => {
   it('aceita colchete duplo com tipo', () => {
     const ast = parse('/users/[[id.number]]')
     expect(ast.errors.length).toBe(0)
-    expect(ast.flatNodes.some((node) => node.expression === 200 && node.optional)).toBe(true)
+    const optional: string[] = []
+    walk(ast.root, (node) => {
+      if (node.type === 'Parameter' && node.optional) optional.push(node.name)
+    })
+    expect(optional).toEqual(['id'])
   })
 
   it('aceita catch-all opcional', () => {

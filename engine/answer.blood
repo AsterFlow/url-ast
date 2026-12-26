@@ -37,6 +37,8 @@ pub const HAS_FRAGMENT: u32 = 1024
 pub const PARAMS_REFUSED: u32 = 2048
 pub const SEARCH_REFUSED: u32 = 4096
 pub const HAS_STATIC: u32 = 8192
+/// The text answer has one byte for each unit (Latin-1) instead of UTF-8.
+pub const IS_NARROW: u32 = 16384
 
 pub const TEXT: u32 = 0
 pub const NUMBER: u32 = 1

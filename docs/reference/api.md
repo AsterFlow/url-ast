@@ -1,4 +1,5 @@
 ---
+description: "What does each class, method and function return and throw?"
 outline: [2, 3]
 ---
 
@@ -182,7 +183,9 @@ const template = Template.fromBuffer(saved)
 console.log(template.parse('/users/42').getParams()) // { id: 42 }
 ```
 
-The list of errors is not saved. TypeScript does not know the types of the values of a loaded template.
+The bytes hold only the text, which is read again when you load it. So a loaded template has the same `errors` and the same tree. Bytes saved by version 5 load too, and bytes that were cut throw a `RangeError`.
+
+TypeScript does not know the types of the values of a loaded template.
 
 ### Other members {#members}
 
@@ -310,95 +313,95 @@ console.log(params.id, search.page) // 42 2
 
 The syntax tree is a template or URL split into its parts. Each part is a node, and a node can have other nodes inside it. It is for tools that work on templates, such as an editor or a linter; you do not need it to read values.
 
-`parse()` returns the tree of a text, read as a template. To read the text as a URL, pass `{ mode: 'url' }` as the second argument.
+Templates and URLs have it in their `ast` field:
 
 ```ts
-import { parse } from 'url-ast'
+import { Template } from 'url-ast'
 
-const tree = parse('/users/:id.number?page.number=1#top')
+const template = new Template('/users/:id.number?~tab=posts')
+const url = template.parse('/users/42?tab=info')
 
-for (const node of tree.getPathNodes()) console.log(tree.getContent(node))
-// users
-// :id.number
+console.log(template.ast.root.path.segments.length) // 2
+console.log(template.ast.root.query?.parameters[0]?.name) // tab
+console.log(url.ast.root.query?.parameters[0]?.value?.value) // info
 ```
 
-The results in the tables below are for this `tree`. A template and a URL have the same tree in their `ast` field.
+The nodes are plain objects in the style of ESTree, the format of JavaScript syntax trees, with the names of the URL standard RFC 3986. So the protocol is `scheme` and the hostname is `host`.
+
+`parse(text)` returns the same `ast` without a `Template`. To read the text as a URL, pass `{ mode: 'url' }` as the second argument.
 
 ### Fields {#ast-fields}
 
-| Field | Content | Result |
-| --- | --- | --- |
-| `input` | the text | `"/users/:id.number?page.number=1#top"` |
-| `isDynamic` | whether the path has a parameter or `*`; always `false` for a URL | `true` |
-| `errors` | the mistakes in the text | `[]` |
-| `nodes` | the outer nodes | 4 nodes |
-| `flatNodes` | all the nodes, in the order of the text | 8 nodes |
-
-### Node kinds {#node-kinds}
-
-A kind says which part of the text a node is. Each one is a number with a name, and you import the names from `url-ast`:
-
-| Name | Part of the text |
+| Field | Content |
 | --- | --- |
-| `InternalExpression.Path` | static text of the path |
-| `InternalExpression.Dynamic` | a parameter of the path |
-| `InternalExpression.DynamicCatchAll` | `[...name]` |
-| `InternalExpression.DynamicOptionalCatchAll` | `[[...name]]` |
-| `InternalExpression.Wildcard` | `*` |
-| `InternalExpression.Parameter` | a parameter of the query |
-| `InternalExpression.Fragment` | the name of the fragment |
-| `ParameterDelimiters.Query` | the whole query |
-| `GeneralDelimiters.Hash` | the whole fragment |
-| `InternalExpression.Variable` | the name and type inside a parameter |
-| `InternalExpression.Type` | a type |
-| `InternalExpression.Default` | a default value |
-| `OriginExpression.Protocol` | the protocol |
-| `OriginExpression.Hostname` | the host |
-| `OriginExpression.Port` | the port |
+| `input` | the text |
+| `errors` | the mistakes in the text |
+| `isDynamic` | whether the path has a parameter or `*`; always `false` for a URL |
+| `root` | the first node, which holds all the others |
+
+The tree is built when you read `root`. Reading `errors` or `isDynamic` does not build it.
+
+### Node types {#node-kinds}
+
+Every node has a `type`, a `start` and an `end`. `input.slice(node.start, node.end)` is the text of the node.
+
+| `type` | Part of the text | Other fields |
+| --- | --- | --- |
+| `UrlTemplate` | a whole template | `raw`, `scheme`, `authority`, `path`, `query`, `fragment` |
+| `Url` | a whole URL | the same |
+| `Authority` | the address, such as `example.com:8443` | `userinfo`, `host`, `port` |
+| `Path` | the path | `segments` |
+| `PathSegment` | the text between two `/` | `parts` |
+| `Query` | the text after `?` | `parameters` |
+| `Parameter` | a parameter of a template, in the path or in the query | `name`, `optional`, `catchAll`, `typeAnnotation`, `default` |
+| `QueryPair` | a pair in the query of a URL, such as `tab=info` | `name`, `value` |
+| `TypeAnnotation` | the type of a parameter | `name`, `members` |
+| `Wildcard` | `*` in the path | none |
+| `Literal` | any other text | `value`, `raw` |
+| `Invalid` | a part with a mistake, explained in `errors` | `raw` |
+
+`optional` is `true` only when the template marks the parameter with `~` or `[[ ]]`. A parameter with a default has it in `default`.
+
+`null` means that the part is not written, and an empty text or list means that it is empty: `/a` has `query: null`, and `/a?` has a `query` without parameters.
+
+In a `Literal`, `raw` is the text as written and `value` is the text without escapes: `a%20b` has the `value` `"a b"`. The address and the values of an `enum` keep their escapes in `value`. The `userinfo` can hold a password, so do not write it to a log.
+
+Each node has a TypeScript type with the suffix `Node`, such as `ParameterNode`. `ASTNode` is any of them, and `NodeOf<'Parameter'>` is the node of a `type`.
 
 ### Find a node {#ast-find}
 
-The result is `undefined` when nothing is found.
-
-| Method | Finds | Example | Result |
-| --- | --- | --- | --- |
-| `getPathNodes()` | the nodes of the path | `tree.getPathNodes().length` | `2` |
-| `getQueryNode()` | the node of the whole query | `tree.getQueryNode()?.body.length` | `2` |
-| `getFragmentNode()` | the node of the fragment | `tree.getFragmentNode()?.start` | `31` |
-| `getOriginNodes()` | the protocol, host and port | `tree.getOriginNodes().hostname` | `undefined` |
-| `getNode(text)` | the node with exactly this text, type included | `tree.getNode('id.number')?.start` | `8` |
-| `getNodeByType(kind)` | the first node of a [kind](#node-kinds) | `tree.getNodeByType(InternalExpression.Parameter)?.start` | `18` |
-| `getContent(node)` | the text of a node | `tree.getContent(tree.nodes[0])` | `"users"` |
-
-### Fields of a node {#node}
+`walk(node, enter)` visits a node and everything inside it, in the order of the text. Check the `type` to find what you want.
 
 ```ts
-import { InternalExpression, parse } from 'url-ast'
+import { Template, walk } from 'url-ast'
 
-const node = parse('/users/:~id').getNodeByType(InternalExpression.Dynamic)
-console.log(node?.start, node?.end, node?.optional) // 7 11 true
+const template = new Template('/users/:id.number/posts/:post')
+
+walk(template.ast.root, (node) => {
+	if (node.type === 'Parameter') console.log(node.name, node.start, node.end)
+})
+// id 7 17
+// post 24 29
 ```
 
-| Field | Content |
-| --- | --- |
-| `expression` | the [kind](#node-kinds) of node |
-| `start` | position of its first character in the text |
-| `end` | position after its last character |
-| `type` | the declared type, such as `ContentTypes.Number`, or `0`; for a path parameter, read it from the `InternalExpression.Variable` node in its `body` |
-| `optional` | `true` for an optional parameter |
-| `body` | the nodes inside it |
+When `enter` returns `false`, `walk` skips what is inside that node. The second argument of `enter` is the parent node.
+
+`visitorKeys` lists the fields of each `type` that hold other nodes, for tools that walk the tree on their own.
+
+```ts
+import { visitorKeys } from 'url-ast'
+
+console.log(visitorKeys.Parameter) // [ "typeAnnotation", "default" ]
+```
 
 ### Print the tree {#ast-tojson}
 
-`toJSON()` returns the tree as a plain object, grouped by origin, path, query and fragment. Pass `true` to get the kinds as text.
-
-The types of the result are `ASTJSON` and, for each node, `NodeJSON`.
-
-`toString()` returns a coloured table for a terminal.
+`toJSON()` returns `root`, so `JSON.stringify()` writes the whole tree. `toString()` returns a coloured table for a terminal.
 
 ```ts
-import { parse } from 'url-ast'
+import { Template } from 'url-ast'
 
-const tree = parse('/users/:id.number')
-console.log(tree.toJSON(true).path?.body.map((node) => node.kind)) // [ "PathSegment", "DynamicSegment" ]
+const template = new Template('/*')
+console.log(JSON.stringify(template.ast.root.path))
+// {"type":"Path","start":0,"end":2,"segments":[{"type":"PathSegment","start":1,"end":2,"parts":[{"type":"Wildcard","start":1,"end":2}]}]}
 ```
