@@ -100,7 +100,6 @@
   "devDependencies": {
     "@eslint/js": "^9.39.4",
     "@types/bun": "latest",
-    "cronometro": "^5.3.0",
     "dts-bundle-generator": "^9.5.1",
     "eslint": "^9.39.4",
     "globals": "^16.5.0",
