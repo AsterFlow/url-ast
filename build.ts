@@ -1,9 +1,9 @@
 import { build, gzipSync, spawn } from 'bun'
 import { generateDtsBundle } from 'dts-bundle-generator'
 import { existsSync } from 'node:fs'
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { bundleNodeEntry } from './scripts/bundle'
+import { bundleNodeEntries } from './scripts/bundle'
 
 async function cleanDistDirectory(directoryPath: string): Promise<void> {
   if (existsSync(directoryPath)) {
@@ -71,8 +71,7 @@ async function generateTypes(sourceFilePath: string, outputDirectory: string): P
   await buildWasm()
 
   // 2. Bundle the TypeScript bridge into ESM, CJS and type declarations.
-  await bundleNodeEntry('cjs', 'dist/cjs')
-  await bundleNodeEntry('esm', 'dist/mjs')
+  await bundleNodeEntries('dist')
 
   // Browser/edge ESM bundle: no `node:fs`, engine initialised via async `initWasm`.
   await build({
@@ -89,10 +88,12 @@ async function generateTypes(sourceFilePath: string, outputDirectory: string): P
 
   await pointBrowserBundleAtSharedWasm(join(currentWorkingDirectory, 'dist/browser/browser.js'))
 
-  await generateTypes(join(currentWorkingDirectory, 'src/index.ts'), join(currentWorkingDirectory, 'dist/types'))
+  await generateTypes(join(currentWorkingDirectory, 'src/index.ts'), join(currentWorkingDirectory, 'dist/cjs'))
   // TypeScript reads a declaration file with the module format of the nearest package.json, so
-  // `require` needs its own copy next to the CommonJS build.
-  await cp('dist/types/index.d.ts', 'dist/cjs/index.d.ts')
+  // `require` needs the declarations next to the CommonJS build. An ES module can read them from there,
+  // but CommonJS cannot read those of an ES module.
+  await mkdir('dist/types')
+  await writeFile('dist/types/index.d.ts', 'export * from \'../cjs/index.js\'\n')
 
   const esmFilePath = join(currentWorkingDirectory, 'dist/mjs/index.js')
   if (existsSync(esmFilePath)) {

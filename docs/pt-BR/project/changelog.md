@@ -6,11 +6,15 @@ description: "O que mudou em cada versão?"
 
 As versões seguem o [Versionamento Semântico](https://semver.org/lang/pt-BR/). As datas são as das publicações no npm, em UTC.
 
+## 6.0.3 (2026-12-27)
+
+- O pacote instalado ficou 48% menor: 270 KB, contra 524 KB na 6.0.2. Os arquivos de `import` e de `require` compartilham um só motor comprimido, `dist/cjs/engine.js`, e as declarações de tipos não se repetem mais. Em troca, a importação leva alguns milissegundos a mais, para descomprimir o motor.
+
 ## 6.0.2 (2026-12-26)
 
 - `getStaticProps()` aceita o resto do caminho quando o template termina em `*`. Para `/:org/*` e `/acme/files/a` ele dava `{}`, porque procurava uma estrela na URL. Agora dá `{ org: "acme" }`, como `getParams()`.
 - No Node.js, URLs de 17 a 32 caracteres são lidas mais rápido.
-- A engine consegue ler os valores em posições que um roteador já encontrou. A versão 3 do [Reminist](https://github.com/AsterFlow/Reminist), em desenvolvimento, usa isso.
+- A engine consegue ler os valores em posições que um roteador já encontrou.
 
 ## 6.0.1 (2026-12-26)
 

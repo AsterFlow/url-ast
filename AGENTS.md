@@ -7,7 +7,7 @@ url-ast reads typed values from URLs. The rules are in `engine/`, written in Blo
 | Command | When |
 | --- | --- |
 | `bun run build:wasm` | after each change in `engine/`; the tests read the built engine |
-| `bun run build` | before you test `dist/mjs`, `dist/cjs` or the package: they hold their own copy of the engine |
+| `bun run build` | before you test `dist/mjs`, `dist/cjs` or the package: they read a compressed copy of the engine, `dist/cjs/engine.js` |
 | `bun run test`, `bun run lint`, `bun run type-check` | before you finish |
 | `bun install && bun run build`, in `docs/` | after a change in the site; it reads `dist/`, so run `bun run build` first |
 
