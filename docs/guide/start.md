@@ -98,7 +98,7 @@ console.log(template.parse('/users/42').getParams()) // { id: 42 }
 console.log(template.parse('/users/7').getParams()) // { id: 7 }
 ```
 
-url-ast does not decide which template belongs to a URL. That is the work of a router, and [the two fit together](/guide/server).
+url-ast does not decide which template belongs to a URL. That is the work of a router, such as Reminist, and [the two fit together](/guide/server#find-the-route-with-reminist).
 
 ## Next steps
 

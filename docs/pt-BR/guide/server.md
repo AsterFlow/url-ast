@@ -63,9 +63,30 @@ Um valor decodificado pode ter `/`, `..` ou o caractere zero: `/files/..%2Fkey` 
 
 Use o padrão do roteador para a escolha e o template para os valores.
 
+### Ache a rota com o Reminist {#find-the-route-with-reminist}
+
+O [Reminist](https://asterflow.github.io/Reminist/pt-BR/) é um roteador do mesmo autor. Guarde um template em cada rota. O método `match`, disponível a partir da versão 2.1, acha a rota de uma URL e deixa os valores para o url-ast ler:
+
+```js
+import { Reminist } from 'reminist'
+import { Template } from 'url-ast'
+
+const router = new Reminist({ keys: ['GET'] })
+	.add('GET', '/users/:id', new Template('/users/:id.number?~tab'))
+	.add('GET', '/files/*', new Template('/files/[...path]'))
+
+const url = '/users/42?tab=photos'
+const request = router.match('GET', url)?.store.parse(url)
+
+request?.getParams() // { id: 42 }
+request?.getSearchParams() // { tab: "photos" }
+```
+
+Quando nenhuma rota responde, `match` devolve `null` e `request` fica `undefined`: responda 404. Para guardar também a função que responde, passe um objeto com os dois, como `{ template, handler }`.
+
 ### Escreva o caminho duas vezes {#write-the-path-twice}
 
-Como no exemplo acima, registre o caminho no roteador, na sintaxe dele. No handler, use um template para o mesmo caminho e acrescente os tipos e a query.
+Em qualquer roteador, registre o caminho no roteador, na sintaxe dele. No handler, use um template para o mesmo caminho e acrescente os tipos e a query.
 
 ### Mantenha o mesmo prefixo {#keep-the-prefix-equal}
 

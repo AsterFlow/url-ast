@@ -63,9 +63,30 @@ A decoded value can hold `/`, `..` or the character zero: `/files/..%2Fkey` give
 
 Keep the router pattern for the choice and the template for the values.
 
+### Find the route with Reminist
+
+[Reminist](https://asterflow.github.io/Reminist/) is a router made by the same author. Store a template in each route. Its `match` method, from version 2.1, finds the route of a URL and leaves the values for url-ast to read:
+
+```js
+import { Reminist } from 'reminist'
+import { Template } from 'url-ast'
+
+const router = new Reminist({ keys: ['GET'] })
+	.add('GET', '/users/:id', new Template('/users/:id.number?~tab'))
+	.add('GET', '/files/*', new Template('/files/[...path]'))
+
+const url = '/users/42?tab=photos'
+const request = router.match('GET', url)?.store.parse(url)
+
+request?.getParams() // { id: 42 }
+request?.getSearchParams() // { tab: "photos" }
+```
+
+When no route answers, `match` returns `null` and `request` is `undefined`: answer 404. To also store the function that answers, pass an object with both, such as `{ template, handler }`.
+
 ### Write the path twice
 
-As in the example above, register the path in the router, in its own syntax. In the handler, use a template for the same path, and add the types and the query.
+With any router, register the path in the router, in its own syntax. In the handler, use a template for the same path, and add the types and the query.
 
 ### Keep the prefix equal
 

@@ -29,7 +29,7 @@ url.getSearchParams() // { tab: "posts", page: 1 }
 ## Rules that surprise
 
 - A wrong template does not throw. Read `template.errors` once, or in a test. Some of the forms under "Not" are valid templates with another meaning, so test a URL that must be refused too.
-- Fixed text is not compared: `/posts/42` read with `/users/:id` gives `{ id: "42" }`. Let a router choose the route, or answer 404 when `url.getStaticProps()`, which does compare the text, has no `id`.
+- Fixed text is not compared: `/posts/42` read with `/users/:id` gives `{ id: "42" }`. Let a router choose the route, such as [Reminist](https://asterflow.github.io/Reminist/llms.txt), or answer 404 when `url.getStaticProps()`, which does compare the text, has no `id`.
 - `array` and `enum` give a list, even for one value.
 - An empty value is not absent: `?page=` does not take the default, and a number refuses it.
 - `+` stays `+`; a space is `%20`. For the text of a form, replace each `+` with `%20` in the query before `parse()`.

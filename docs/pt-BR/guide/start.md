@@ -98,7 +98,7 @@ console.log(template.parse('/users/42').getParams()) // { id: 42 }
 console.log(template.parse('/users/7').getParams()) // { id: 7 }
 ```
 
-O url-ast não decide qual template corresponde a uma URL. Esse é o trabalho de um roteador, e [os dois funcionam juntos](/pt-BR/guide/server).
+O url-ast não decide qual template corresponde a uma URL. Esse é o trabalho de um roteador, como o Reminist, e [os dois funcionam juntos](/pt-BR/guide/server#find-the-route-with-reminist).
 
 ## Próximos passos {#next-steps}
 
