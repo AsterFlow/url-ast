@@ -12,7 +12,7 @@ const pages = [...new Bun.Glob('**/*.md').scanSync(join(root, 'docs'))]
   .sort()
 
 /** Prints the calls written as `request.getParams() // expected`, so that their result is checked too. */
-const printCalls = (code: string) => code.replace(/^(\w+\.get\w+\(\)) (?=\/\/ )/gm, 'console.log($1) ')
+const printCalls = (code: string) => code.replace(/^(\w+\??\.get\w+\(\)) (?=\/\/ )/gm, 'console.log($1) ')
 
 /** `console.log(...) // expected`, or a block of `// expected` lines. */
 function expectedOutput(code: string): string {

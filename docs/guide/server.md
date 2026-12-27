@@ -67,7 +67,7 @@ Keep the router pattern for the choice and the template for the values.
 
 [Reminist](https://asterflow.github.io/Reminist/) is a router made by the same author. Store a template in each route. Its `match` method, from version 2.1, finds the route of a URL and leaves the values for url-ast to read:
 
-```js
+```ts
 import { Reminist } from 'reminist'
 import { Template } from 'url-ast'
 

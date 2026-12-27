@@ -67,7 +67,7 @@ Use o padrão do roteador para a escolha e o template para os valores.
 
 O [Reminist](https://asterflow.github.io/Reminist/pt-BR/) é um roteador do mesmo autor. Guarde um template em cada rota. O método `match`, disponível a partir da versão 2.1, acha a rota de uma URL e deixa os valores para o url-ast ler:
 
-```js
+```ts
 import { Reminist } from 'reminist'
 import { Template } from 'url-ast'
 

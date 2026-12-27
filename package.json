@@ -104,6 +104,7 @@
     "dts-bundle-generator": "^9.5.1",
     "eslint": "^9.39.4",
     "globals": "^16.5.0",
+    "reminist": "2.1.1",
     "typescript": "^6.0.2",
     "typescript-eslint": "^8.57.2",
     "url-ast-v5": "npm:url-ast@5.0.0"
